@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">RemoteLink</string>
+    <string name="accessibility_description">仅在用户主动配对后执行来自本人 iPhone 的远程触控手势。</string>
+</resources>
