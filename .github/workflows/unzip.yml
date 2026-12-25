@@ -9,7 +9,8 @@ on:
     paths:
 
       - "RemoteLink_Android.zip"
-
+permissions:
+  contents: write
 jobs:
 
   unzip:
