@@ -11,6 +11,7 @@ on:
       - "RemoteLink_Android.zip"
 permissions:
   contents: write
+  workflows: write
 jobs:
 
   unzip:
