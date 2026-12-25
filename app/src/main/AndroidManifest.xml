@@ -2,11 +2,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 网络权限 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- 屏幕捕捉前台服务权限 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
@@ -16,7 +14,6 @@
         android:usesCleartextTraffic="true"
         android:allowBackup="false">
 
-        <!-- 主界面 -->
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -28,7 +25,6 @@
 
         </activity>
 
-        <!-- 远程触控服务 -->
         <service
             android:name=".RemoteAccessibilityService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
@@ -45,7 +41,6 @@
 
         </service>
 
-        <!-- 屏幕捕捉前台服务 -->
         <service
             android:name=".ScreenCaptureService"
             android:exported="false"
