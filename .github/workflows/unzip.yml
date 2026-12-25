@@ -1,0 +1,61 @@
+name: Unzip RemoteLink Source
+
+on:
+
+  workflow_dispatch:
+
+  push:
+
+    paths:
+
+      - "RemoteLink_Android.zip"
+
+jobs:
+
+  unzip:
+
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Checkout repository
+
+        uses: actions/checkout@v4
+
+      - name: Unzip source
+
+        run: |
+
+          mkdir -p temp_source
+
+          unzip -o RemoteLink_Android.zip -d temp_source
+
+          SOURCE=$(find temp_source -name settings.gradle -print -quit | xargs dirname)
+
+          if [ -z "$SOURCE" ]; then
+
+            echo "Cannot find settings.gradle"
+
+            exit 1
+
+          fi
+
+          cp -R "$SOURCE"/. .
+
+          rm -rf temp_source
+
+          rm -f RemoteLink_Android.zip
+
+      - name: Commit extracted files
+
+        run: |
+
+          git config user.name "github-actions[bot]"
+
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add .
+
+          git commit -m "Extract RemoteLink Android source" || echo "No changes"
+
+          git push
