@@ -1,12 +1,13 @@
-
 package com.remotelink
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -17,14 +18,19 @@ import java.net.NetworkInterface
 import java.security.SecureRandom
 
 class MainActivity : Activity() {
+
     private lateinit var info: TextView
     private lateinit var pin: String
+
     private var server: RemoteHttpServer? = null
+
     private val captureRequest = 4101
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
         pin = (100000 + SecureRandom().nextInt(900000)).toString()
 
         val layout = LinearLayout(this).apply {
@@ -32,34 +38,37 @@ class MainActivity : Activity() {
             setPadding(36, 48, 36, 36)
         }
 
-        info = TextView(this).apply { textSize = 17f }
+        info = TextView(this).apply {
+            textSize = 17f
+        }
 
         val access = Button(this).apply {
             text = "开启远程触控授权"
             setOnClickListener {
                 startActivity(
-                    Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 )
             }
         }
 
         val screen = Button(this).apply {
             text = "开启屏幕共享"
-            setOnClickListener { requestScreenCapture() }
+            setOnClickListener {
+                requestScreenCapture()
+            }
         }
 
         val start = Button(this).apply {
             text = "启动局域网服务"
-            setOnClickListener { startServer() }
+            setOnClickListener {
+                startServer()
+            }
         }
 
         val stop = Button(this).apply {
             text = "停止服务"
             setOnClickListener {
-                server?.stop()
-                server = null
-                stopService(Intent(this@MainActivity, ScreenCaptureService::class.java))
-                render("服务已停止")
+                stopRemoteLink()
             }
         }
 
@@ -70,14 +79,25 @@ class MainActivity : Activity() {
         layout.addView(stop)
 
         setContentView(layout)
+
         render("请先授权触控、开启屏幕共享，再启动服务。")
     }
 
     private fun render(extra: String) {
         val ip = localIp() ?: "未获取到 Wi-Fi 地址"
 
-        info.text = "RemoteLink 1.0 局域网测试版\n\n" +
-            "配对码：$pin\n平板地址：http://$ip:8080\n\n" +
+        val accessibilityStatus =
+            if (isAccessibilityServiceEnabled()) {
+                "已授权"
+            } else {
+                "未授权"
+            }
+
+        info.text =
+            "RemoteLink 1.0 局域网测试版\n\n" +
+            "配对码：$pin\n" +
+            "平板地址：http://$ip:8080\n\n" +
+            "触控授权：$accessibilityStatus\n\n" +
             "操作步骤：\n" +
             "1. iPhone 和平板连接同一个 Wi-Fi\n" +
             "2. 点击“开启远程触控授权”，启用 RemoteLink\n" +
@@ -85,21 +105,45 @@ class MainActivity : Activity() {
             "4. 点击“启动局域网服务”\n" +
             "5. 在 iPhone Safari 输入上方地址\n\n" +
             "状态：$extra\n\n" +
-            "注意：仅控制你自己的设备；配对码不要分享给他人。"
+            "注意：仅控制你自己的设备；不要分享配对码。"
+    }
+
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        return try {
+            val enabledServices = Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: return false
+
+            val expected = ComponentName(
+                this,
+                RemoteAccessibilityService::class.java
+            )
+
+            enabledServices.split(':').any { service ->
+                ComponentName.unflattenFromString(service) == expected
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun requestScreenCapture() {
-        val manager = getSystemService(
-            Context.MEDIA_PROJECTION_SERVICE
-        ) as MediaProjectionManager
+        try {
+            val manager = getSystemService(
+                Context.MEDIA_PROJECTION_SERVICE
+            ) as MediaProjectionManager
 
-        startActivityForResult(
-            manager.createScreenCaptureIntent(),
-            captureRequest
-        )
+            startActivityForResult(
+                manager.createScreenCaptureIntent(),
+                captureRequest
+            )
+        } catch (e: Exception) {
+            render("无法请求屏幕共享：" + e.message)
+        }
     }
 
-    @Deprecated("legacy callback retained for broad Android compatibility")
+    @Deprecated("legacy callback retained for Android compatibility")
     override fun onActivityResult(
         requestCode: Int,
         resultCode: Int,
@@ -107,62 +151,77 @@ class MainActivity : Activity() {
     ) {
         super.onActivityResult(requestCode, resultCode, data)
 
-        if (requestCode == captureRequest &&
-            resultCode == Activity.RESULT_OK &&
-            data != null
-        ) {
-            try {
-                val serviceIntent = Intent(
-                    this,
-                    ScreenCaptureService::class.java
-                ).apply {
-                    action = ScreenCaptureService.ACTION_START
-                    putExtra(
-                        ScreenCaptureService.EXTRA_RESULT_CODE,
-                        resultCode
-                    )
-                    putExtra(
-                        ScreenCaptureService.EXTRA_DATA,
-                        data
-                    )
-                }
+        if (requestCode != captureRequest) return
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(serviceIntent)
-                } else {
-                    startService(serviceIntent)
-                }
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            render("屏幕共享未获授权")
+            return
+        }
 
-                Toast.makeText(
-                    this,
-                    "屏幕捕捉服务启动请求已发送",
-                    Toast.LENGTH_SHORT
-                ).show()
+        try {
+            val serviceIntent = Intent(
+                this,
+                ScreenCaptureService::class.java
+            ).apply {
+                action = ScreenCaptureService.ACTION_START
 
-                render("正在启动屏幕捕捉服务")
+                putExtra(
+                    ScreenCaptureService.EXTRA_RESULT_CODE,
+                    resultCode
+                )
 
-            } catch (e: Exception) {
-                Toast.makeText(
-                    this,
-                    "启动失败：" + e.message,
-                    Toast.LENGTH_LONG
-                ).show()
-                render("启动失败：" + e.message)
+                putExtra(
+                    ScreenCaptureService.EXTRA_DATA,
+                    data
+                )
             }
 
-        } else if (requestCode == captureRequest) {
-            render("屏幕共享未获授权")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+
+            Toast.makeText(
+                this,
+                "屏幕捕捉启动请求已发送",
+                Toast.LENGTH_SHORT
+            ).show()
+
+            render("已提交屏幕捕捉请求，请稍后测试画面。")
+
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                "启动失败：" + e.message,
+                Toast.LENGTH_LONG
+            ).show()
+
+            render("屏幕捕捉启动失败：" + e.message)
         }
     }
 
     private fun startServer() {
         try {
             if (server == null) {
-                server = RemoteHttpServer(this, pin, 8080)
-                    .also { it.start(5000, false) }
+                val newServer = RemoteHttpServer(
+                    this,
+                    pin,
+                    8080
+                )
+
+                newServer.start(5000, false)
+                server = newServer
             }
 
-            render("局域网服务运行中")
+            val message = if (isAccessibilityServiceEnabled()) {
+                "局域网服务运行中"
+            } else {
+                "局域网服务已启动，但触控授权尚未开启"
+            }
+
+            render(message)
+
             Toast.makeText(
                 this,
                 "服务已启动",
@@ -170,25 +229,90 @@ class MainActivity : Activity() {
             ).show()
 
         } catch (e: Exception) {
-            render("启动失败：" + e.message)
+            server?.stop()
+            server = null
+
+            render("局域网服务启动失败：" + e.message)
         }
+    }
+
+    private fun stopRemoteLink() {
+        try {
+            server?.stop()
+        } catch (_: Exception) {
+        }
+
+        server = null
+
+        try {
+            ScreenCapture.stop()
+            stopService(
+                Intent(this, ScreenCaptureService::class.java)
+            )
+        } catch (_: Exception) {
+        }
+
+        render("服务已停止")
+
+        Toast.makeText(
+            this,
+            "RemoteLink 服务已停止",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun localIp(): String? {
         return try {
-            NetworkInterface.getNetworkInterfaces().toList()
-                .flatMap { it.inetAddresses.toList() }
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+                ?.toList()
+                .orEmpty()
+                .filter {
+                    it.isUp && !it.isLoopback && !it.isVirtual
+                }
+
+            val wifiInterfaces = interfaces.filter {
+                it.name.startsWith("wlan", true) ||
+                it.name.contains("wifi", true)
+            }
+
+            val orderedInterfaces =
+                (wifiInterfaces + interfaces).distinct()
+
+            orderedInterfaces
+                .asSequence()
+                .flatMap {
+                    it.inetAddresses.toList().asSequence()
+                }
                 .firstOrNull {
-                    !it.isLoopbackAddress && it is Inet4Address
+                    it is Inet4Address &&
+                    !it.isLoopbackAddress &&
+                    !it.isLinkLocalAddress
                 }
                 ?.hostAddress
+
         } catch (_: Exception) {
             null
         }
     }
 
     override fun onDestroy() {
-        server?.stop()
+        if (isFinishing) {
+            try {
+                server?.stop()
+            } catch (_: Exception) {
+            }
+
+            server = null
+
+            try {
+                ScreenCapture.stop()
+                stopService(
+                    Intent(this, ScreenCaptureService::class.java)
+                )
+            } catch (_: Exception) {
+            }
+        }
+
         super.onDestroy()
     }
 }
