@@ -8,6 +8,16 @@ import android.view.WindowManager
 import org.webrtc.*
 import java.util.ArrayList
 
+data class PerformanceStats(
+    val fps: Double? = null,
+    val framesEncoded: Long? = null,
+    val framesSent: Long? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val rttMs: Double? = null,
+    val packetsLost: Long? = null
+)
+
 object WebRtcManager {
     private var eglBase: EglBase? = null
     private var factory: PeerConnectionFactory? = null
@@ -30,8 +40,7 @@ object WebRtcManager {
     var onIceGatheringState: ((String) -> Unit)? = null
 
     private val candidateLock = Any()
-    private val pendingRemoteCandidates =
-        ArrayList<IceCandidate>()
+    private val pendingRemoteCandidates = ArrayList<IceCandidate>()
 
     @Volatile
     private var remoteDescriptionReady = false
@@ -41,7 +50,6 @@ object WebRtcManager {
         if (factory != null && eglBase != null) {
             return true
         }
-
         return try {
             val options =
                 PeerConnectionFactory.InitializationOptions
@@ -52,7 +60,6 @@ object WebRtcManager {
 
             val egl = EglBase.create()
             eglBase = egl
-
             factory = PeerConnectionFactory.builder()
                 .setVideoEncoderFactory(
                     DefaultVideoEncoderFactory(
@@ -62,9 +69,7 @@ object WebRtcManager {
                     )
                 )
                 .setVideoDecoderFactory(
-                    DefaultVideoDecoderFactory(
-                        egl.eglBaseContext
-                    )
+                    DefaultVideoDecoderFactory(egl.eglBaseContext)
                 )
                 .createPeerConnectionFactory()
 
@@ -74,7 +79,6 @@ object WebRtcManager {
 
             lastError = "WebRTC 初始化成功"
             true
-
         } catch (e: Exception) {
             lastError = "初始化失败：" + e.message
             release()
@@ -87,9 +91,7 @@ object WebRtcManager {
         context: Context,
         permissionData: Intent
     ): Boolean {
-
         stopScreenCapture()
-
         if (!initialize(context)) {
             return false
         }
@@ -102,7 +104,6 @@ object WebRtcManager {
                 as WindowManager)
                 .defaultDisplay.getRealMetrics(metrics)
 
-            // 保留平板原生分辨率，避免画面拉伸变形。
             val width = metrics.widthPixels
             val height = metrics.heightPixels
 
@@ -111,12 +112,9 @@ object WebRtcManager {
             }
 
             val egl = eglBase ?: error("EGL 未初始化")
-            val peerFactory =
-                factory ?: error("工厂未初始化")
+            val peerFactory = factory ?: error("工厂未初始化")
 
-            val source =
-                peerFactory.createVideoSource(true)
-
+            val source = peerFactory.createVideoSource(true)
             videoSource = source
 
             val helper = SurfaceTextureHelper.create(
@@ -151,19 +149,10 @@ object WebRtcManager {
             videoTrack = track
             track.setEnabled(true)
 
-            // 目标帧率：90 FPS
-            // 分辨率：平板原生屏幕分辨率
-            screenCapturer.startCapture(
-                width,
-                height,
-                90
-            )
+            screenCapturer.startCapture(width, height, 15)
 
-            lastError =
-                "屏幕视频捕捉已启动：${width}x${height}，目标 90 FPS"
-
+            lastError = "屏幕视频捕捉已启动：${width}x${height}"
             true
-
         } catch (e: Exception) {
             lastError = "视频捕捉失败：" + e.message
             stopScreenCapture()
@@ -173,7 +162,6 @@ object WebRtcManager {
 
     @Synchronized
     fun createConnection(): Boolean {
-
         closeConnection()
 
         return try {
@@ -189,74 +177,61 @@ object WebRtcManager {
                 ).createIceServer()
             )
 
-            val config =
-                PeerConnection.RTCConfiguration(iceServers)
-
+            val config = PeerConnection.RTCConfiguration(iceServers)
             config.sdpSemantics =
                 PeerConnection.SdpSemantics.UNIFIED_PLAN
 
-            val observer =
-                object : PeerConnection.Observer {
-
-                    override fun onSignalingChange(
-                        state: PeerConnection.SignalingState
-                    ) {
-                        lastError = "信令状态：$state"
-                    }
-
-                    override fun onIceConnectionChange(
-                        state: PeerConnection.IceConnectionState
-                    ) {
-                        lastError = "ICE 连接状态：$state"
-                        onConnectionState?.invoke(state.toString())
-                    }
-
-                    override fun onIceConnectionReceivingChange(
-                        receiving: Boolean
-                    ) {
-                    }
-
-                    override fun onIceGatheringChange(
-                        state: PeerConnection.IceGatheringState
-                    ) {
-                        onIceGatheringState?.invoke(state.toString())
-                    }
-
-                    override fun onIceCandidate(
-                        candidate: IceCandidate
-                    ) {
-                        onIceCandidate?.invoke(candidate)
-                    }
-
-                    override fun onIceCandidatesRemoved(
-                        candidates: Array<IceCandidate>
-                    ) {
-                    }
-
-                    override fun onAddStream(
-                        stream: MediaStream
-                    ) {
-                    }
-
-                    override fun onRemoveStream(
-                        stream: MediaStream
-                    ) {
-                    }
-
-                    override fun onDataChannel(
-                        channel: DataChannel
-                    ) {
-                    }
-
-                    override fun onRenegotiationNeeded() {
-                    }
+            val observer = object : PeerConnection.Observer {
+                override fun onSignalingChange(
+                    state: PeerConnection.SignalingState
+                ) {
+                    lastError = "信令状态：$state"
                 }
 
-            val connection =
-                peerFactory.createPeerConnection(
-                    config,
-                    observer
-                ) ?: error("创建 PeerConnection 失败")
+                override fun onIceConnectionChange(
+                    state: PeerConnection.IceConnectionState
+                ) {
+                    lastError = "ICE 连接状态：$state"
+                    onConnectionState?.invoke(state.toString())
+                }
+
+                override fun onIceConnectionReceivingChange(
+                    receiving: Boolean
+                ) {
+                }
+
+                override fun onIceGatheringChange(
+                    state: PeerConnection.IceGatheringState
+                ) {
+                    onIceGatheringState?.invoke(state.toString())
+                }
+
+                override fun onIceCandidate(candidate: IceCandidate) {
+                    onIceCandidate?.invoke(candidate)
+                }
+
+                override fun onIceCandidatesRemoved(
+                    candidates: Array<IceCandidate>
+                ) {
+                }
+
+                override fun onAddStream(stream: MediaStream) {
+                }
+
+                override fun onRemoveStream(stream: MediaStream) {
+                }
+
+                override fun onDataChannel(channel: DataChannel) {
+                }
+
+                override fun onRenegotiationNeeded() {
+                }
+            }
+
+            val connection = peerFactory.createPeerConnection(
+                config,
+                observer
+            ) ?: error("创建 PeerConnection 失败")
 
             peerConnection = connection
 
@@ -279,7 +254,6 @@ object WebRtcManager {
 
             lastError = "WebRTC 连接已创建"
             true
-
         } catch (e: Exception) {
             lastError = "创建连接失败：" + e.message
             false
@@ -287,7 +261,6 @@ object WebRtcManager {
     }
 
     fun createOffer(callback: (String?) -> Unit) {
-
         val pc = peerConnection
 
         if (pc == null) {
@@ -303,7 +276,6 @@ object WebRtcManager {
                     "false"
                 )
             )
-
             mandatory.add(
                 MediaConstraints.KeyValuePair(
                     "OfferToReceiveVideo",
@@ -314,11 +286,9 @@ object WebRtcManager {
 
         pc.createOffer(
             object : SdpObserver {
-
                 override fun onCreateSuccess(
                     description: SessionDescription?
                 ) {
-
                     if (description == null) {
                         lastError = "创建 Offer 失败：SDP 为空"
                         callback(null)
@@ -327,7 +297,6 @@ object WebRtcManager {
 
                     pc.setLocalDescription(
                         object : SdpObserver {
-
                             override fun onSetSuccess() {
                                 val localSdp =
                                     pc.localDescription?.description
@@ -343,11 +312,8 @@ object WebRtcManager {
                                 }
                             }
 
-                            override fun onSetFailure(
-                                error: String?
-                            ) {
-                                lastError =
-                                    "设置本地 SDP 失败：$error"
+                            override fun onSetFailure(error: String?) {
+                                lastError = "设置本地 SDP 失败：$error"
                                 callback(null)
                             }
 
@@ -356,18 +322,14 @@ object WebRtcManager {
                             ) {
                             }
 
-                            override fun onCreateFailure(
-                                error: String?
-                            ) {
+                            override fun onCreateFailure(error: String?) {
                             }
                         },
                         description
                     )
                 }
 
-                override fun onCreateFailure(
-                    error: String?
-                ) {
+                override fun onCreateFailure(error: String?) {
                     lastError = "创建 Offer 失败：$error"
                     callback(null)
                 }
@@ -375,9 +337,7 @@ object WebRtcManager {
                 override fun onSetSuccess() {
                 }
 
-                override fun onSetFailure(
-                    error: String?
-                ) {
+                override fun onSetFailure(error: String?) {
                 }
             },
             constraints
@@ -388,7 +348,6 @@ object WebRtcManager {
         sdp: String,
         callback: (Boolean) -> Unit
     ) {
-
         val pc = peerConnection
 
         if (pc == null) {
@@ -414,16 +373,13 @@ object WebRtcManager {
 
         pc.setRemoteDescription(
             object : SdpObserver {
-
                 override fun onSetSuccess() {
                     val candidatesToAdd: List<IceCandidate>
 
                     synchronized(candidateLock) {
                         remoteDescriptionReady = true
-
                         candidatesToAdd =
                             ArrayList(pendingRemoteCandidates)
-
                         pendingRemoteCandidates.clear()
                     }
 
@@ -445,9 +401,7 @@ object WebRtcManager {
                     callback(true)
                 }
 
-                override fun onSetFailure(
-                    error: String?
-                ) {
+                override fun onSetFailure(error: String?) {
                     lastError = "设置远程 Answer 失败：$error"
                     callback(false)
                 }
@@ -457,9 +411,7 @@ object WebRtcManager {
                 ) {
                 }
 
-                override fun onCreateFailure(
-                    error: String?
-                ) {
+                override fun onCreateFailure(error: String?) {
                 }
             },
             answer
@@ -471,7 +423,6 @@ object WebRtcManager {
         lineIndex: Int,
         candidate: String
     ): Boolean {
-
         if (candidate.isBlank()) {
             lastError = "ICE Candidate 为空"
             return false
@@ -508,6 +459,138 @@ object WebRtcManager {
         return success
     }
 
+    /**
+     * 获取当前 WebRTC 视频发送端性能统计。
+     *
+     * FPS、帧数、分辨率和 RTT 均来自 WebRTC 原始统计。
+     * 某项统计暂时不可用时，对应字段返回 null。
+     */
+    fun getPerformanceStats(
+        callback: (PerformanceStats?) -> Unit
+    ) {
+        val pc = peerConnection
+
+        if (pc == null) {
+            callback(null)
+            return
+        }
+
+        try {
+            pc.getStats(object : RTCStatsCollectorCallback {
+                override fun onStatsDelivered(report: RTCStatsReport) {
+                    try {
+                        var fps: Double? = null
+                        var framesEncoded: Long? = null
+                        var framesSent: Long? = null
+                        var width: Int? = null
+                        var height: Int? = null
+                        var rttSeconds: Double? = null
+                        var packetsLost: Long? = null
+
+                        report.statsMap.values.forEach { stat ->
+                            val members = stat.members
+
+                            fun number(name: String): Number? {
+                                return members[name] as? Number
+                            }
+
+                            when (stat.type) {
+                                "media-source" -> {
+                                    if (members["kind"] == "video" ||
+                                        members["type"] == "video"
+                                    ) {
+                                        number("framesPerSecond")
+                                            ?.toDouble()
+                                            ?.let { fps = it }
+
+                                        number("width")
+                                            ?.toInt()
+                                            ?.let { width = it }
+
+                                        number("height")
+                                            ?.toInt()
+                                            ?.let { height = it }
+                                    }
+                                }
+
+                                "outbound-rtp" -> {
+                                    val mediaKind =
+                                        members["kind"] ?: members["mediaType"]
+
+                                    if (mediaKind == "video") {
+                                        number("framesEncoded")
+                                            ?.toLong()
+                                            ?.let { framesEncoded = it }
+
+                                        number("framesSent")
+                                            ?.toLong()
+                                            ?.let { framesSent = it }
+
+                                        number("frameWidth")
+                                            ?.toInt()
+                                            ?.let { width = it }
+
+                                        number("frameHeight")
+                                            ?.toInt()
+                                            ?.let { height = it }
+                                    }
+                                }
+
+                                "candidate-pair" -> {
+                                    val state = members["state"]
+                                    val nominated = members["nominated"]
+
+                                    if (state == "succeeded" &&
+                                        (nominated == true || nominated == null)
+                                    ) {
+                                        number("currentRoundTripTime")
+                                            ?.toDouble()
+                                            ?.let { rttSeconds = it }
+                                    }
+                                }
+
+                                "remote-inbound-rtp" -> {
+                                    val mediaKind =
+                                        members["kind"] ?: members["mediaType"]
+
+                                    if (mediaKind == "video") {
+                                        number("roundTripTime")
+                                            ?.toDouble()
+                                            ?.let {
+                                                if (rttSeconds == null) {
+                                                    rttSeconds = it
+                                                }
+                                            }
+
+                                        number("packetsLost")
+                                            ?.toLong()
+                                            ?.let { packetsLost = it }
+                                    }
+                                }
+                            }
+                        }
+
+                        callback(
+                            PerformanceStats(
+                                fps = fps,
+                                framesEncoded = framesEncoded,
+                                framesSent = framesSent,
+                                width = width,
+                                height = height,
+                                rttMs = rttSeconds?.times(1000.0),
+                                packetsLost = packetsLost
+                            )
+                        )
+                    } catch (_: Exception) {
+                        callback(null)
+                    }
+                }
+            })
+        } catch (_: Exception) {
+            callback(null)
+        }
+    }
+
     fun getVideoTrack(): VideoTrack? {
         return videoTrack
     }
@@ -526,7 +609,6 @@ object WebRtcManager {
 
     @Synchronized
     fun closeConnection() {
-
         synchronized(candidateLock) {
             remoteDescriptionReady = false
             pendingRemoteCandidates.clear()
@@ -543,7 +625,6 @@ object WebRtcManager {
 
     @Synchronized
     fun stopScreenCapture() {
-
         closeConnection()
 
         try {
@@ -578,13 +659,11 @@ object WebRtcManager {
         }
 
         surfaceTextureHelper = null
-
         lastError = "屏幕视频捕捉已停止"
     }
 
     @Synchronized
     fun release() {
-
         stopScreenCapture()
 
         try {
@@ -600,7 +679,6 @@ object WebRtcManager {
         }
 
         eglBase = null
-
         lastError = "WebRTC 资源已释放"
     }
 
