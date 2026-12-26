@@ -220,6 +220,68 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
 @media(min-width:500px){
  body{padding-left:25px;padding-right:25px}
 }
+
+/* Rivo 沉浸式远程操控 */
+body.control-mode{
+ padding:0;
+ margin:0;
+ width:100%;
+ height:100%;
+ height:100dvh;
+ overflow:hidden;
+ background:#000;
+ overscroll-behavior:none;
+ touch-action:none;
+}
+body.control-mode .app{
+ width:100%;
+ max-width:none;
+ height:100%;
+ height:100dvh;
+ margin:0;
+}
+body.control-mode .header,
+body.control-mode .device-card,
+body.control-mode .modes,
+body.control-mode .connect-card,
+body.control-mode .heading,
+body.control-mode .screen-head,
+body.control-mode .screen-hint,
+body.control-mode .control-bar,
+body.control-mode .footer{
+ display:none!important;
+}
+body.control-mode .screen-card{
+ position:fixed;
+ inset:0;
+ z-index:9999;
+ width:100%;
+ height:100%;
+ height:100dvh;
+ margin:0;
+ border:0;
+ border-radius:0;
+ box-shadow:none;
+ background:#000;
+}
+body.control-mode .screen-wrap{
+ width:100%;
+ height:100%;
+ height:100dvh;
+ min-height:0;
+ background:#000;
+}
+body.control-mode #view{
+ width:100%;
+ height:100%;
+ max-height:none;
+ min-height:0;
+ object-fit:contain;
+ background:#000;
+}
+body.control-mode #emptyState{
+ background:#000;
+}
 </style>
 </head>
 <body>
@@ -337,6 +399,18 @@ let polling=false;
 
 const video=document.getElementById('view');
 
+function enterControlMode(){
+ document.body.classList.add('control-mode');
+ document.getElementById('deviceState').textContent='已连接';
+ document.getElementById('videoState').textContent='LIVE';
+ video.style.pointerEvents='auto';
+}
+
+function exitControlMode(){
+ document.body.classList.remove('control-mode');
+ video.style.pointerEvents='auto';
+}
+
 function msg(text){
  document.getElementById('msg').textContent=text;
  const dot=document.getElementById('statusDot');
@@ -386,17 +460,31 @@ async function connect(){
     video.srcObject=event.streams[0];
     document.getElementById('emptyState').classList.add('hidden');
     document.getElementById('videoState').textContent='实时画面';
-    try{await video.play();}
-    catch(error){msg('视频已连接，请点击画面播放');}
+    try{
+     await video.play();
+     if(pc&&pc.connectionState==='connected'){
+      enterControlMode();
+      msg('实时视频已连接');
+     }
+    }catch(error){
+     msg('视频已连接，请点击画面播放');
+    }
    }
   };
   pc.onconnectionstatechange=()=>{
    if(!pc)return;
    const state=pc.connectionState;
    if(state==='connected'){
-    msg('实时视频已连接');
     document.getElementById('deviceState').textContent='已连接';
     document.getElementById('videoState').textContent='LIVE';
+    if(video.srcObject && video.readyState>=2){
+     video.play().then(()=>{
+      enterControlMode();
+      msg('实时视频已连接');
+     }).catch(error=>{
+      msg('视频已连接，等待浏览器播放授权');
+     });
+    }
    }else if(state==='connecting'){
     msg('正在连接视频…');
     document.getElementById('deviceState').textContent='连接中';
@@ -406,9 +494,11 @@ async function connect(){
    }else if(state==='failed'){
     msg('连接失败，请检查网络');
     document.getElementById('deviceState').textContent='连接失败';
+    exitControlMode();
    }else if(state==='closed'){
     msg('连接已关闭');
     document.getElementById('deviceState').textContent='待连接';
+    exitControlMode();
    }
   };
   pc.onicecandidate=event=>{
@@ -486,6 +576,7 @@ async function pollLocalIce(){
 }
 
 function disconnect(){
+ exitControlMode();
  if(pollTimer){clearInterval(pollTimer);pollTimer=null;}
  if(pc){try{pc.close();}catch(error){}pc=null;}
  video.srcObject=null;
@@ -593,12 +684,15 @@ function mapPoint(x,y,state){
 }
 
 async function sendTouch(path,params){
- if(!code)return;
+ if(!code||!pc||pc.connectionState!=='connected')return;
  const query=new URLSearchParams({pin:code,...params});
  try{
   const response=await fetch(path+'?'+query.toString(),{cache:'no-store'});
-  msg(await response.text());
- }catch(error){msg('触控发送失败：'+error.message);}
+  if(!response.ok){
+   const result=await response.text();
+   console.error('触控请求失败',result);
+  }
+ }catch(error){console.error('触控发送失败',error);}
 }
 </script>
 </body>
