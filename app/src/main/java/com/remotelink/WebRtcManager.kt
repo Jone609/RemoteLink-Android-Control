@@ -9,7 +9,6 @@ import org.webrtc.*
 import java.util.ArrayList
 
 object WebRtcManager {
-
     private var eglBase: EglBase? = null
     private var factory: PeerConnectionFactory? = null
     private var capturer: ScreenCapturerAndroid? = null
@@ -103,6 +102,7 @@ object WebRtcManager {
                 as WindowManager)
                 .defaultDisplay.getRealMetrics(metrics)
 
+            // 保留平板原生分辨率，避免画面拉伸变形。
             val width = metrics.widthPixels
             val height = metrics.heightPixels
 
@@ -151,13 +151,17 @@ object WebRtcManager {
             videoTrack = track
             track.setEnabled(true)
 
+            // 目标帧率：90 FPS
+            // 分辨率：平板原生屏幕分辨率
             screenCapturer.startCapture(
                 width,
                 height,
-                15
+                90
             )
 
-            lastError = "屏幕视频捕捉已启动：${width}x${height}"
+            lastError =
+                "屏幕视频捕捉已启动：${width}x${height}，目标 90 FPS"
+
             true
 
         } catch (e: Exception) {
@@ -299,6 +303,7 @@ object WebRtcManager {
                     "false"
                 )
             )
+
             mandatory.add(
                 MediaConstraints.KeyValuePair(
                     "OfferToReceiveVideo",
@@ -332,7 +337,8 @@ object WebRtcManager {
                                         "本地 SDP 设置成功，但内容为空"
                                     callback(null)
                                 } else {
-                                    lastError = "Offer 已创建，本地 SDP 已设置"
+                                    lastError =
+                                        "Offer 已创建，本地 SDP 已设置"
                                     callback(localSdp)
                                 }
                             }
@@ -410,7 +416,6 @@ object WebRtcManager {
             object : SdpObserver {
 
                 override fun onSetSuccess() {
-
                     val candidatesToAdd: List<IceCandidate>
 
                     synchronized(candidateLock) {
@@ -486,7 +491,6 @@ object WebRtcManager {
         }
 
         synchronized(candidateLock) {
-
             if (!remoteDescriptionReady) {
                 pendingRemoteCandidates.add(iceCandidate)
                 lastError =
