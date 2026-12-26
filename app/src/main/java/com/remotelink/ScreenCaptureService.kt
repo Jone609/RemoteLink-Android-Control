@@ -31,6 +31,7 @@ class ScreenCaptureService : Service() {
         flags: Int,
         startId: Int
     ): Int {
+
         if (intent?.action != ACTION_START) {
             stopSelf()
             return START_NOT_STICKY
@@ -40,7 +41,10 @@ class ScreenCaptureService : Service() {
 
         @Suppress("DEPRECATION")
         val data = if (Build.VERSION.SDK_INT >= 33) {
-            intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+            intent.getParcelableExtra(
+                EXTRA_DATA,
+                Intent::class.java
+            )
         } else {
             intent.getParcelableExtra(EXTRA_DATA)
         }
@@ -53,7 +57,7 @@ class ScreenCaptureService : Service() {
         try {
             val notification = Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("RemoteLink 屏幕共享")
-                .setContentText("正在捕捉屏幕画面")
+                .setContentText("正在启动实时视频捕捉")
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setOngoing(true)
                 .build()
@@ -65,17 +69,41 @@ class ScreenCaptureService : Service() {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 )
             } else {
-                startForeground(NOTIFICATION_ID, notification)
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification
+                )
             }
 
-            ScreenCapture.start(this, resultCode, data)
+            val started = WebRtcManager.startScreenCapture(
+                this,
+                data
+            )
+
+            if (started) {
+                Toast.makeText(
+                    this,
+                    "实时视频捕捉已启动",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                Toast.makeText(
+                    this,
+                    WebRtcManager.status(),
+                    Toast.LENGTH_LONG
+                ).show()
+
+                stopSelf()
+            }
 
         } catch (e: Exception) {
             Toast.makeText(
                 this,
-                "屏幕捕捉启动失败：" + e.message,
+                "视频捕捉启动失败：" + e.message,
                 Toast.LENGTH_LONG
             ).show()
+
+            WebRtcManager.stopScreenCapture()
             stopSelf()
         }
 
@@ -89,9 +117,15 @@ class ScreenCaptureService : Service() {
                 "RemoteLink 屏幕共享",
                 NotificationManager.IMPORTANCE_LOW
             )
+
             getSystemService(NotificationManager::class.java)
                 .createNotificationChannel(channel)
         }
+    }
+
+    override fun onDestroy() {
+        WebRtcManager.stopScreenCapture()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
