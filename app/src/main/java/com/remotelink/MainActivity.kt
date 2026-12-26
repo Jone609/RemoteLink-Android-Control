@@ -7,6 +7,8 @@ import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Button
@@ -16,15 +18,69 @@ import android.widget.Toast
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.security.SecureRandom
+import java.util.Locale
 
 class MainActivity : Activity() {
 
     private lateinit var info: TextView
+    private lateinit var performanceInfo: TextView
     private lateinit var pin: String
 
     private var server: RemoteHttpServer? = null
 
     private val captureRequest = 4101
+
+    private val performanceHandler = Handler(Looper.getMainLooper())
+
+    private val performanceRunnable = object : Runnable {
+        override fun run() {
+            WebRtcManager.getPerformanceStats { stats ->
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+
+                    performanceInfo.text = if (stats == null) {
+                        "性能监控：等待 WebRTC 连接\n" +
+                        "请先在 iPhone 控制端连接平板。"
+                    } else {
+                        val fps = stats.fps?.let {
+                            String.format(Locale.US, "%.1f FPS", it)
+                        } ?: "暂不可用"
+
+                        val resolution =
+                            if (stats.width != null && stats.height != null) {
+                                "${stats.width} × ${stats.height}"
+                            } else {
+                                "暂不可用"
+                            }
+
+                        val rtt = stats.rttMs?.let {
+                            String.format(Locale.US, "%.1f ms", it)
+                        } ?: "暂不可用"
+
+                        val encoded =
+                            stats.framesEncoded?.toString() ?: "暂不可用"
+
+                        val sent =
+                            stats.framesSent?.toString() ?: "暂不可用"
+
+                        val lost =
+                            stats.packetsLost?.toString() ?: "暂不可用"
+
+                        "实时性能监控\n\n" +
+                        "采集 FPS：$fps\n" +
+                        "视频分辨率：$resolution\n" +
+                        "已编码帧数：$encoded\n" +
+                        "已发送帧数：$sent\n" +
+                        "网络 RTT：$rtt\n" +
+                        "网络丢包数：$lost\n\n" +
+                        "说明：接收端解码丢帧请在 iPhone 控制页面查看。"
+                    }
+                }
+            }
+
+            performanceHandler.postDelayed(this, 1000)
+        }
+    }
 
     companion object {
         private const val SERVER_PORT = 8080
@@ -61,6 +117,12 @@ class MainActivity : Activity() {
             textSize = 17f
         }
 
+        performanceInfo = TextView(this).apply {
+            textSize = 16f
+            setPadding(0, 28, 0, 28)
+            text = "实时性能监控\n等待 WebRTC 连接……"
+        }
+
         val access = Button(this).apply {
             text = "开启远程触控授权"
             setOnClickListener {
@@ -92,6 +154,7 @@ class MainActivity : Activity() {
         }
 
         layout.addView(info)
+        layout.addView(performanceInfo)
         layout.addView(access)
         layout.addView(screen)
         layout.addView(start)
@@ -100,6 +163,8 @@ class MainActivity : Activity() {
         setContentView(layout)
 
         render("请先授权触控、开启屏幕共享，再启动服务。")
+
+        performanceHandler.post(performanceRunnable)
     }
 
     private fun render(extra: String) {
@@ -337,6 +402,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        performanceHandler.removeCallbacks(performanceRunnable)
+
         if (isFinishing) {
             stopAllServices()
         }
