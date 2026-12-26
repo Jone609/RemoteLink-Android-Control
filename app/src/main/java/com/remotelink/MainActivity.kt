@@ -26,12 +26,31 @@ class MainActivity : Activity() {
 
     private val captureRequest = 4101
 
+    companion object {
+        private const val SERVER_PORT = 8080
+
+        private val serverLock = Any()
+
+        private var activeServer: RemoteHttpServer? = null
+        private var activePin: String? = null
+
+        private fun createPairingCode(): String {
+            return (100000 + SecureRandom().nextInt(900000)).toString()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        pin = (100000 + SecureRandom().nextInt(900000)).toString()
+        synchronized(serverLock) {
+            if (activePin == null) {
+                activePin = createPairingCode()
+            }
+            pin = activePin!!
+            server = activeServer
+        }
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -96,7 +115,7 @@ class MainActivity : Activity() {
         info.text =
             "RemoteLink 1.0 局域网测试版\n\n" +
             "配对码：$pin\n" +
-            "平板地址：http://$ip:8080\n\n" +
+            "平板地址：http://$ip:$SERVER_PORT\n\n" +
             "触控授权：$accessibilityStatus\n\n" +
             "操作步骤：\n" +
             "1. iPhone 和平板连接同一个 Wi-Fi\n" +
@@ -203,15 +222,27 @@ class MainActivity : Activity() {
 
     private fun startServer() {
         try {
-            if (server == null) {
+            synchronized(serverLock) {
+                if (activeServer != null) {
+                    server = activeServer
+                    render("局域网服务已经运行，不需要重复启动")
+                    return
+                }
+
                 val newServer = RemoteHttpServer(
-                    this,
+                    applicationContext,
                     pin,
-                    8080
+                    SERVER_PORT
                 )
 
-                newServer.start(5000, false)
-                server = newServer
+                try {
+                    newServer.start(5000, false)
+                    activeServer = newServer
+                    server = newServer
+                } catch (e: Exception) {
+                    newServer.stop()
+                    throw e
+                }
             }
 
             val message = if (isAccessibilityServiceEnabled()) {
@@ -229,28 +260,18 @@ class MainActivity : Activity() {
             ).show()
 
         } catch (e: Exception) {
-            server?.stop()
-            server = null
-
             render("局域网服务启动失败：" + e.message)
+
+            Toast.makeText(
+                this,
+                "启动失败：" + e.message,
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
     private fun stopRemoteLink() {
-        try {
-            server?.stop()
-        } catch (_: Exception) {
-        }
-
-        server = null
-
-        try {
-            ScreenCapture.stop()
-            stopService(
-                Intent(this, ScreenCaptureService::class.java)
-            )
-        } catch (_: Exception) {
-        }
+        stopAllServices()
 
         render("服务已停止")
 
@@ -259,6 +280,26 @@ class MainActivity : Activity() {
             "RemoteLink 服务已停止",
             Toast.LENGTH_SHORT
         ).show()
+    }
+
+    private fun stopAllServices() {
+        synchronized(serverLock) {
+            try {
+                activeServer?.stop()
+            } catch (_: Exception) {
+            }
+
+            activeServer = null
+            activePin = null
+            server = null
+        }
+
+        try {
+            stopService(
+                Intent(this, ScreenCaptureService::class.java)
+            )
+        } catch (_: Exception) {
+        }
     }
 
     private fun localIp(): String? {
@@ -297,20 +338,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         if (isFinishing) {
-            try {
-                server?.stop()
-            } catch (_: Exception) {
-            }
-
-            server = null
-
-            try {
-                ScreenCapture.stop()
-                stopService(
-                    Intent(this, ScreenCaptureService::class.java)
-                )
-            } catch (_: Exception) {
-            }
+            stopAllServices()
         }
 
         super.onDestroy()
