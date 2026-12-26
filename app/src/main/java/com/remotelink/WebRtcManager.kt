@@ -19,6 +19,9 @@ data class PerformanceStats(
 )
 
 object WebRtcManager {
+
+    private const val TARGET_FPS = 60
+
     private var eglBase: EglBase? = null
     private var factory: PeerConnectionFactory? = null
     private var capturer: ScreenCapturerAndroid? = null
@@ -50,6 +53,7 @@ object WebRtcManager {
         if (factory != null && eglBase != null) {
             return true
         }
+
         return try {
             val options =
                 PeerConnectionFactory.InitializationOptions
@@ -60,6 +64,7 @@ object WebRtcManager {
 
             val egl = EglBase.create()
             eglBase = egl
+
             factory = PeerConnectionFactory.builder()
                 .setVideoEncoderFactory(
                     DefaultVideoEncoderFactory(
@@ -92,6 +97,7 @@ object WebRtcManager {
         permissionData: Intent
     ): Boolean {
         stopScreenCapture()
+
         if (!initialize(context)) {
             return false
         }
@@ -118,7 +124,7 @@ object WebRtcManager {
             videoSource = source
 
             val helper = SurfaceTextureHelper.create(
-                "RemoteLinkVideoCapture",
+                "RivoVideoCapture",
                 egl.eglBaseContext
             ) ?: error("无法创建视频纹理")
 
@@ -142,16 +148,22 @@ object WebRtcManager {
             )
 
             val track = peerFactory.createVideoTrack(
-                "RemoteLinkScreenTrack",
+                "RivoScreenTrack",
                 source
             )
 
             videoTrack = track
             track.setEnabled(true)
 
-            screenCapturer.startCapture(width, height, 15)
+            screenCapturer.startCapture(
+                width,
+                height,
+                TARGET_FPS
+            )
 
-            lastError = "屏幕视频捕捉已启动：${width}x${height}"
+            lastError =
+                "Rivo 屏幕采集已启动：${width}x${height}，目标 ${TARGET_FPS} FPS"
+
             true
         } catch (e: Exception) {
             lastError = "视频捕捉失败：" + e.message
@@ -182,6 +194,7 @@ object WebRtcManager {
                 PeerConnection.SdpSemantics.UNIFIED_PLAN
 
             val observer = object : PeerConnection.Observer {
+
                 override fun onSignalingChange(
                     state: PeerConnection.SignalingState
                 ) {
@@ -254,6 +267,7 @@ object WebRtcManager {
 
             lastError = "WebRTC 连接已创建"
             true
+
         } catch (e: Exception) {
             lastError = "创建连接失败：" + e.message
             false
@@ -286,6 +300,7 @@ object WebRtcManager {
 
         pc.createOffer(
             object : SdpObserver {
+
                 override fun onCreateSuccess(
                     description: SessionDescription?
                 ) {
@@ -297,6 +312,7 @@ object WebRtcManager {
 
                     pc.setLocalDescription(
                         object : SdpObserver {
+
                             override fun onSetSuccess() {
                                 val localSdp =
                                     pc.localDescription?.description
@@ -373,6 +389,7 @@ object WebRtcManager {
 
         pc.setRemoteDescription(
             object : SdpObserver {
+
                 override fun onSetSuccess() {
                     val candidatesToAdd: List<IceCandidate>
 
@@ -459,12 +476,6 @@ object WebRtcManager {
         return success
     }
 
-    /**
-     * 获取当前 WebRTC 视频发送端性能统计。
-     *
-     * FPS、帧数、分辨率和 RTT 均来自 WebRTC 原始统计。
-     * 某项统计暂时不可用时，对应字段返回 null。
-     */
     fun getPerformanceStats(
         callback: (PerformanceStats?) -> Unit
     ) {
@@ -477,6 +488,7 @@ object WebRtcManager {
 
         try {
             pc.getStats(object : RTCStatsCollectorCallback {
+
                 override fun onStatsDelivered(report: RTCStatsReport) {
                     try {
                         var fps: Double? = null
@@ -495,8 +507,10 @@ object WebRtcManager {
                             }
 
                             when (stat.type) {
+
                                 "media-source" -> {
-                                    if (members["kind"] == "video" ||
+                                    if (
+                                        members["kind"] == "video" ||
                                         members["type"] == "video"
                                     ) {
                                         number("framesPerSecond")
@@ -540,7 +554,8 @@ object WebRtcManager {
                                     val state = members["state"]
                                     val nominated = members["nominated"]
 
-                                    if (state == "succeeded" &&
+                                    if (
+                                        state == "succeeded" &&
                                         (nominated == true || nominated == null)
                                     ) {
                                         number("currentRoundTripTime")
@@ -581,11 +596,13 @@ object WebRtcManager {
                                 packetsLost = packetsLost
                             )
                         )
+
                     } catch (_: Exception) {
                         callback(null)
                     }
                 }
             })
+
         } catch (_: Exception) {
             callback(null)
         }
