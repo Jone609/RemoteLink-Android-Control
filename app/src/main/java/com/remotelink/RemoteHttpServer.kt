@@ -3,9 +3,12 @@ package com.remotelink
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.WindowManager
 import fi.iki.elonen.NanoHTTPD
 import java.io.ByteArrayInputStream
+import kotlin.math.roundToInt
 
 class RemoteHttpServer(
     private val context: Context,
@@ -18,7 +21,6 @@ class RemoteHttpServer(
         private const val DEFAULT_SWIPE_DURATION = 350L
         private const val MIN_SWIPE_DURATION = 100L
         private const val MAX_SWIPE_DURATION = 5000L
-        private const val FRAME_REFRESH_INTERVAL = 900
 
         private val PAGE = """<!doctype html>
 <html lang="zh-CN">
@@ -36,7 +38,18 @@ p{color:#a7b7ce;font-size:13px}
 input,button{font:inherit;border-radius:11px;padding:12px;border:1px solid #3b5270;background:#0c192b;color:white}
 input{width:100%;margin:8px 0}
 button{background:#397ff0;border:0;margin:5px 3px 5px 0}
-#view{width:100%;max-height:65vh;object-fit:contain;background:#050a12;border-radius:12px;touch-action:none}
+#view{
+    display:block;
+    width:100%;
+    max-height:65vh;
+    object-fit:contain;
+    background:#050a12;
+    border-radius:12px;
+    touch-action:none;
+    user-select:none;
+    -webkit-user-select:none;
+    -webkit-user-drag:none;
+}
 #msg{color:#a7b7ce;font-size:12px;min-height:20px}
 </style>
 </head>
@@ -47,7 +60,7 @@ button{background:#397ff0;border:0;margin:5px 3px 5px 0}
 <input id="pin" inputmode="numeric" maxlength="6" placeholder="输入 6 位配对码">
 <button onclick="connect()">连接</button>
 <p id="msg">等待配对</p>
-<img id="view" alt="平板屏幕画面">
+<img id="view" alt="平板屏幕画面" draggable="false">
 <div>
 <button onclick="act('back')">返回</button>
 <button onclick="act('home')">主页</button>
@@ -60,7 +73,6 @@ button{background:#397ff0;border:0;margin:5px 3px 5px 0}
 let code='';
 let timer=null;
 let down=null;
-let rect=null;
 let previousImageUrl=null;
 let refreshing=false;
 
@@ -71,7 +83,7 @@ const msg=text=>{
 function connect(){
     code=document.getElementById('pin').value.trim();
 
-    if(!/^\\d{6}$/.test(code)){
+    if(!/^\d{6}$/.test(code)){
         msg('请输入 6 位配对码');
         return;
     }
@@ -87,7 +99,7 @@ function connect(){
 }
 
 async function refresh(){
-    if(refreshing || !code){
+    if(refreshing || !code || down){
         return;
     }
 
@@ -134,6 +146,11 @@ async function refresh(){
 }
 
 async function act(name){
+    if(!code){
+        msg('请先连接平板');
+        return;
+    }
+
     try{
         const response=await fetch(
             '/'+name+'?pin='+encodeURIComponent(code),
@@ -149,62 +166,113 @@ async function act(name){
 
 const img=document.getElementById('view');
 
-img.addEventListener('pointerdown',event=>{
-    rect=img.getBoundingClientRect();
-
-    down={
-        x:event.clientX,
-        y:event.clientY
-    };
-
-    img.setPointerCapture(event.pointerId);
+img.addEventListener('contextmenu',event=>{
+    event.preventDefault();
 });
 
-img.addEventListener('pointerup',async event=>{
-    if(!down || !rect){
+img.addEventListener('dragstart',event=>{
+    event.preventDefault();
+});
+
+img.addEventListener('pointerdown',event=>{
+    if(!code || !img.naturalWidth || !img.naturalHeight){
         return;
     }
 
-    const start=map(down.x,down.y);
-    const end=map(event.clientX,event.clientY);
+    event.preventDefault();
+
+    const rect=img.getBoundingClientRect();
+
+    down={
+        pointerId:event.pointerId,
+        startX:event.clientX,
+        startY:event.clientY,
+        rect:{
+            left:rect.left,
+            top:rect.top,
+            width:rect.width,
+            height:rect.height
+        },
+        imageWidth:img.naturalWidth,
+        imageHeight:img.naturalHeight
+    };
+
+    try{
+        img.setPointerCapture(event.pointerId);
+    }catch(error){
+        console.log('Pointer capture unavailable',error);
+    }
+},{passive:false});
+
+img.addEventListener('pointermove',event=>{
+    if(down && down.pointerId===event.pointerId){
+        event.preventDefault();
+    }
+},{passive:false});
+
+img.addEventListener('pointerup',async event=>{
+    if(!down || down.pointerId!==event.pointerId){
+        return;
+    }
+
+    event.preventDefault();
+
+    const start=mapPoint(
+        down.startX,
+        down.startY,
+        down
+    );
+
+    const end=mapPoint(
+        event.clientX,
+        event.clientY,
+        down
+    );
+
+    const imageWidth=down.imageWidth;
+    const imageHeight=down.imageHeight;
+
+    const distance=Math.hypot(
+        event.clientX-down.startX,
+        event.clientY-down.startY
+    );
 
     down=null;
 
-    let requestUrl;
-
-    if(Math.hypot(end.x-start.x,end.y-start.y)<12){
-        requestUrl='/tap?pin='+encodeURIComponent(code)+
-            '&x='+start.x+'&y='+start.y;
-    }else{
-        requestUrl='/swipe?pin='+encodeURIComponent(code)+
-            '&x1='+start.x+'&y1='+start.y+
-            '&x2='+end.x+'&y2='+end.y+
-            '&duration=350';
-    }
-
-    try{
-        const response=await fetch(requestUrl,{
-            cache:'no-store'
+    if(distance<8){
+        await sendTouch('/tap',{
+            x:start.x,
+            y:start.y,
+            iw:imageWidth,
+            ih:imageHeight
         });
-
-        msg(await response.text());
-
-    }catch(error){
-        msg('触控发送失败');
+    }else{
+        await sendTouch('/swipe',{
+            x1:start.x,
+            y1:start.y,
+            x2:end.x,
+            y2:end.y,
+            iw:imageWidth,
+            ih:imageHeight,
+            duration:350
+        });
     }
-});
+
+    refresh();
+},{passive:false});
 
 img.addEventListener('pointercancel',()=>{
     down=null;
 });
 
-function map(x,y){
-    const imageWidth=img.naturalWidth;
-    const imageHeight=img.naturalHeight;
+img.addEventListener('lostpointercapture',()=>{
+    down=null;
+});
 
-    if(!imageWidth || !imageHeight){
-        return {x:0,y:0};
-    }
+function mapPoint(x,y,state){
+    const rect=state.rect;
+    const imageWidth=state.imageWidth;
+    const imageHeight=state.imageHeight;
 
     const scale=Math.min(
         rect.width/imageWidth,
@@ -218,9 +286,39 @@ function map(x,y){
     const top=rect.top+(rect.height-renderedHeight)/2;
 
     return {
-        x:Math.max(0,Math.min(imageWidth-1,(x-left)/scale)),
-        y:Math.max(0,Math.min(imageHeight-1,(y-top)/scale))
+        x:Math.max(0,Math.min(
+            imageWidth-1,
+            (x-left)/scale
+        )),
+        y:Math.max(0,Math.min(
+            imageHeight-1,
+            (y-top)/scale
+        ))
     };
+}
+
+async function sendTouch(path,params){
+    if(!code){
+        msg('请先连接平板');
+        return;
+    }
+
+    const query=new URLSearchParams({
+        pin:code,
+        ...params
+    });
+
+    try{
+        const response=await fetch(
+            path+'?'+query.toString(),
+            {cache:'no-store'}
+        );
+
+        msg(await response.text());
+
+    }catch(error){
+        msg('触控发送失败：'+error.message);
+    }
 }
 </script>
 </body>
@@ -303,22 +401,54 @@ function map(x,y){
     private fun handleTapRequest(session: IHTTPSession): Response {
         val touchX = getFloatParameter(session, "x")
         val touchY = getFloatParameter(session, "y")
+        val imageWidth = getIntParameter(session, "iw")
+        val imageHeight = getIntParameter(session, "ih")
 
-        if (touchX == null || touchY == null) {
+        if (
+            touchX == null ||
+            touchY == null ||
+            imageWidth == null ||
+            imageHeight == null ||
+            imageWidth <= 0 ||
+            imageHeight <= 0
+        ) {
             return textResponse(
                 Response.Status.BAD_REQUEST,
-                "点击坐标无效"
+                "点击坐标或图片尺寸无效"
             )
         }
 
+        val screen = getScreenSize()
+
+        val screenX = (touchX * screen.first / imageWidth)
+            .roundToInt()
+            .coerceIn(0, screen.first - 1)
+
+        val screenY = (touchY * screen.second / imageHeight)
+            .roundToInt()
+            .coerceIn(0, screen.second - 1)
+
+        Log.d(TAG, "点击：($screenX, $screenY)")
+
         val accessibilityService = RemoteAccessibilityService.instance
 
-        val actionSucceeded = accessibilityService?.tap(
-            touchX,
-            touchY
-        ) == true
+        if (accessibilityService == null) {
+            return textResponse(
+                Response.Status.SERVICE_UNAVAILABLE,
+                "无障碍服务未连接，请在平板开启 RemoteLink 无障碍服务"
+            )
+        }
 
-        return actionResponse(actionSucceeded)
+        val success = accessibilityService.tap(
+            screenX.toFloat(),
+            screenY.toFloat()
+        )
+
+        return if (success) {
+            actionResponse(true, "点击指令已提交")
+        } else {
+            actionResponse(false, "点击指令提交失败")
+        }
     }
 
     private fun handleSwipeRequest(session: IHTTPSession): Response {
@@ -326,16 +456,22 @@ function map(x,y){
         val startY = getFloatParameter(session, "y1")
         val endX = getFloatParameter(session, "x2")
         val endY = getFloatParameter(session, "y2")
+        val imageWidth = getIntParameter(session, "iw")
+        val imageHeight = getIntParameter(session, "ih")
 
         if (
             startX == null ||
             startY == null ||
             endX == null ||
-            endY == null
+            endY == null ||
+            imageWidth == null ||
+            imageHeight == null ||
+            imageWidth <= 0 ||
+            imageHeight <= 0
         ) {
             return textResponse(
                 Response.Status.BAD_REQUEST,
-                "滑动坐标无效"
+                "滑动坐标或图片尺寸无效"
             )
         }
 
@@ -348,24 +484,74 @@ function map(x,y){
             MAX_SWIPE_DURATION
         )
 
+        val screen = getScreenSize()
+
+        val screenX1 = (startX * screen.first / imageWidth)
+            .roundToInt()
+            .coerceIn(0, screen.first - 1)
+
+        val screenY1 = (startY * screen.second / imageHeight)
+            .roundToInt()
+            .coerceIn(0, screen.second - 1)
+
+        val screenX2 = (endX * screen.first / imageWidth)
+            .roundToInt()
+            .coerceIn(0, screen.first - 1)
+
+        val screenY2 = (endY * screen.second / imageHeight)
+            .roundToInt()
+            .coerceIn(0, screen.second - 1)
+
+        Log.d(
+            TAG,
+            "滑动：($screenX1,$screenY1) -> ($screenX2,$screenY2)，时长：$swipeDuration"
+        )
+
         val accessibilityService = RemoteAccessibilityService.instance
 
-        val actionSucceeded = accessibilityService?.swipe(
-            startX,
-            startY,
-            endX,
-            endY,
-            swipeDuration
-        ) == true
+        if (accessibilityService == null) {
+            return textResponse(
+                Response.Status.SERVICE_UNAVAILABLE,
+                "无障碍服务未连接，请在平板开启 RemoteLink 无障碍服务"
+            )
+        }
 
-        return actionResponse(actionSucceeded)
+        val success = accessibilityService.swipe(
+            screenX1.toFloat(),
+            screenY1.toFloat(),
+            screenX2.toFloat(),
+            screenY2.toFloat(),
+            swipeDuration
+        )
+
+        return if (success) {
+            actionResponse(true, "滑动指令已提交")
+        } else {
+            actionResponse(false, "滑动指令提交失败，请检查无障碍服务")
+        }
+    }
+
+    private fun getScreenSize(): Pair<Int, Int> {
+        val metrics = DisplayMetrics()
+
+        @Suppress("DEPRECATION")
+        (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+            .defaultDisplay.getRealMetrics(metrics)
+
+        return Pair(
+            metrics.widthPixels.coerceAtLeast(1),
+            metrics.heightPixels.coerceAtLeast(1)
+        )
     }
 
     private fun handleNavigationRequest(requestPath: String): Response {
         val accessibilityService = RemoteAccessibilityService.instance
 
         if (accessibilityService == null) {
-            return actionResponse(false)
+            return textResponse(
+                Response.Status.SERVICE_UNAVAILABLE,
+                "无障碍服务未连接"
+            )
         }
 
         val globalAction = when (requestPath) {
@@ -429,9 +615,19 @@ function map(x,y){
             ?.takeIf { it.isFinite() }
     }
 
-    private fun actionResponse(actionSucceeded: Boolean): Response {
+    private fun getIntParameter(
+        session: IHTTPSession,
+        parameterName: String
+    ): Int? {
+        return getParameter(session, parameterName)?.toIntOrNull()
+    }
+
+    private fun actionResponse(
+        actionSucceeded: Boolean,
+        successMessage: String = "OK"
+    ): Response {
         return if (actionSucceeded) {
-            textResponse(Response.Status.OK, "OK")
+            textResponse(Response.Status.OK, successMessage)
         } else {
             textResponse(
                 Response.Status.SERVICE_UNAVAILABLE,
