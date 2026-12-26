@@ -8,7 +8,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="RemoteLink"
+        android:label="Rivo"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="true">
 
@@ -25,7 +25,7 @@
             android:name=".RemoteAccessibilityService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:exported="true"
-            android:label="RemoteLink 远程触控">
+            android:label="Rivo 远程触控">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
             </intent-filter>
@@ -40,4 +40,5 @@
             android:foregroundServiceType="mediaProjection" />
 
     </application>
+
 </manifest>
