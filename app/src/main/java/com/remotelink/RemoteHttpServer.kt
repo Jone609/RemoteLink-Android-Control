@@ -7,7 +7,14 @@ import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
 import fi.iki.elonen.NanoHTTPD
+import org.json.JSONArray
+import org.json.JSONObject
+import org.webrtc.IceCandidate
 import java.io.ByteArrayInputStream
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 class RemoteHttpServer(
@@ -39,16 +46,9 @@ input,button{font:inherit;border-radius:11px;padding:12px;border:1px solid #3b52
 input{width:100%;margin:8px 0}
 button{background:#397ff0;border:0;margin:5px 3px 5px 0}
 #view{
-    display:block;
-    width:100%;
-    max-height:65vh;
-    object-fit:contain;
-    background:#050a12;
-    border-radius:12px;
-    touch-action:none;
-    user-select:none;
-    -webkit-user-select:none;
-    -webkit-user-drag:none;
+display:block;width:100%;max-height:70vh;object-fit:contain;
+background:#050a12;border-radius:12px;touch-action:none;
+user-select:none;-webkit-user-select:none;
 }
 #msg{color:#a7b7ce;font-size:12px;min-height:20px}
 </style>
@@ -60,7 +60,7 @@ button{background:#397ff0;border:0;margin:5px 3px 5px 0}
 <input id="pin" inputmode="numeric" maxlength="6" placeholder="输入 6 位配对码">
 <button onclick="connect()">连接</button>
 <p id="msg">等待配对</p>
-<img id="view" alt="平板屏幕画面" draggable="false">
+<video id="view" autoplay playsinline muted></video>
 <div>
 <button onclick="act('back')">返回</button>
 <button onclick="act('home')">主页</button>
@@ -71,16 +71,41 @@ button{background:#397ff0;border:0;margin:5px 3px 5px 0}
 
 <script>
 let code='';
-let timer=null;
+let pc=null;
+let pollTimer=null;
 let down=null;
-let previousImageUrl=null;
-let refreshing=false;
+let answerReady=false;
+let remoteIceQueue=[];
+let lastIceId=0;
+let polling=false;
 
-const msg=text=>{
+const video=document.getElementById('view');
+
+function msg(text){
     document.getElementById('msg').textContent=text;
-};
+}
 
-function connect(){
+async function postJson(path,data){
+    const response=await fetch(
+        path+'?pin='+encodeURIComponent(code),
+        {
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify(data),
+            cache:'no-store'
+        }
+    );
+
+    const result=await response.json();
+
+    if(!response.ok){
+        throw new Error(result.error || result.message || '请求失败');
+    }
+
+    return result;
+}
+
+async function connect(){
     code=document.getElementById('pin').value.trim();
 
     if(!/^\d{6}$/.test(code)){
@@ -88,61 +113,178 @@ function connect(){
         return;
     }
 
-    if(timer){
-        clearInterval(timer);
-        timer=null;
-    }
+    disconnect();
 
-    msg('正在连接并读取屏幕…');
-    refresh();
-    timer=setInterval(refresh,900);
-}
-
-async function refresh(){
-    if(refreshing || !code || down){
-        return;
-    }
-
-    refreshing=true;
+    msg('正在建立 WebRTC 连接…');
 
     try{
-        const imageUrl='/frame.jpg?pin='+
-            encodeURIComponent(code)+'&t='+Date.now();
-
-        const response=await fetch(imageUrl,{
-            cache:'no-store'
+        pc=new RTCPeerConnection({
+            iceServers:[
+                {urls:'stun:stun.l.google.com:19302'}
+            ]
         });
 
-        if(!response.ok){
-            msg('屏幕未就绪或配对码错误：'+response.status);
-            return;
+        pc.ontrack=async event=>{
+            if(event.streams && event.streams[0]){
+                video.srcObject=event.streams[0];
+
+                try{
+                    await video.play();
+                }catch(error){
+                    msg('视频已连接，请点击画面播放');
+                }
+            }
+        };
+
+        pc.onconnectionstatechange=()=>{
+            if(!pc)return;
+
+            const state=pc.connectionState;
+
+            if(state==='connected'){
+                msg('实时视频已连接');
+            }else if(state==='connecting'){
+                msg('正在连接视频…');
+            }else if(state==='disconnected'){
+                msg('连接暂时中断');
+            }else if(state==='failed'){
+                msg('连接失败，请检查网络');
+            }else if(state==='closed'){
+                msg('连接已关闭');
+            }
+        };
+
+        pc.onicecandidate=event=>{
+            if(!event.candidate)return;
+
+            const candidate={
+                candidate:event.candidate.candidate,
+                sdpMid:event.candidate.sdpMid,
+                sdpMLineIndex:event.candidate.sdpMLineIndex
+            };
+
+            if(answerReady){
+                sendRemoteIce(candidate);
+            }else{
+                remoteIceQueue.push(candidate);
+            }
+        };
+
+        const offerResponse=await fetch(
+            '/offer?pin='+encodeURIComponent(code),
+            {cache:'no-store'}
+        );
+
+        const offer=await offerResponse.json();
+
+        if(!offerResponse.ok){
+            throw new Error(offer.error || '平板创建 Offer 失败');
         }
 
-        const imageBlob=await response.blob();
+        await pc.setRemoteDescription({
+            type:'offer',
+            sdp:offer.sdp
+        });
 
-        if(!imageBlob.type.startsWith('image/')){
-            msg('服务器返回的不是图片');
-            return;
+        const answer=await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+
+        await postJson('/answer',{
+            sdp:pc.localDescription.sdp
+        });
+
+        answerReady=true;
+
+        const pending=remoteIceQueue.slice();
+        remoteIceQueue=[];
+
+        for(const candidate of pending){
+            await sendRemoteIce(candidate);
         }
 
-        const newImageUrl=URL.createObjectURL(imageBlob);
-        const image=document.getElementById('view');
+        startIcePolling();
 
-        image.src=newImageUrl;
-
-        if(previousImageUrl){
-            URL.revokeObjectURL(previousImageUrl);
-        }
-
-        previousImageUrl=newImageUrl;
-
-        msg('已连接，正在自动更新画面');
+        msg('信令交换完成，正在等待视频画面…');
 
     }catch(error){
-        msg('连接失败：请确认同一 Wi-Fi 且平板服务已启动');
-    }finally{
-        refreshing=false;
+        console.error(error);
+        msg('连接失败：'+error.message);
+        disconnect();
     }
+}
+
+async function sendRemoteIce(candidate){
+    try{
+        await postJson('/remote-ice',candidate);
+    }catch(error){
+        console.error('发送 ICE 失败',error);
+    }
+}
+
+function startIcePolling(){
+    if(pollTimer){
+        clearInterval(pollTimer);
+    }
+
+    pollTimer=setInterval(pollLocalIce,300);
+    pollLocalIce();
+}
+
+async function pollLocalIce(){
+    if(!code || !pc || polling)return;
+
+    polling=true;
+
+    try{
+        const response=await fetch(
+            '/local-ice?pin='+encodeURIComponent(code)+
+            '&since='+lastIceId,
+            {cache:'no-store'}
+        );
+
+        if(!response.ok)return;
+
+        const result=await response.json();
+
+        for(const item of result.candidates || []){
+            lastIceId=Math.max(lastIceId,item.id);
+
+            if(!pc || !pc.remoteDescription)continue;
+
+            try{
+                await pc.addIceCandidate({
+                    candidate:item.candidate,
+                    sdpMid:item.mid,
+                    sdpMLineIndex:item.lineIndex
+                });
+            }catch(error){
+                console.error('添加平板 ICE 失败',error);
+            }
+        }
+    }catch(error){
+        console.error('ICE 轮询失败',error);
+    }finally{
+        polling=false;
+    }
+}
+
+function disconnect(){
+    if(pollTimer){
+        clearInterval(pollTimer);
+        pollTimer=null;
+    }
+
+    if(pc){
+        try{pc.close();}catch(error){}
+        pc=null;
+    }
+
+    video.srcObject=null;
+    answerReady=false;
+    remoteIceQueue=[];
+    lastIceId=0;
+    polling=false;
+    down=null;
 }
 
 async function act(name){
@@ -158,30 +300,23 @@ async function act(name){
         );
 
         msg(await response.text());
-
     }catch(error){
-        msg('操作失败');
+        msg('操作失败：'+error.message);
     }
 }
 
-const img=document.getElementById('view');
-
-img.addEventListener('contextmenu',event=>{
+video.addEventListener('contextmenu',event=>{
     event.preventDefault();
 });
 
-img.addEventListener('dragstart',event=>{
-    event.preventDefault();
-});
-
-img.addEventListener('pointerdown',event=>{
-    if(!code || !img.naturalWidth || !img.naturalHeight){
+video.addEventListener('pointerdown',event=>{
+    if(!code || !video.videoWidth || !video.videoHeight){
         return;
     }
 
     event.preventDefault();
 
-    const rect=img.getBoundingClientRect();
+    const rect=video.getBoundingClientRect();
 
     down={
         pointerId:event.pointerId,
@@ -193,48 +328,45 @@ img.addEventListener('pointerdown',event=>{
             width:rect.width,
             height:rect.height
         },
-        imageWidth:img.naturalWidth,
-        imageHeight:img.naturalHeight
+        imageWidth:video.videoWidth,
+        imageHeight:video.videoHeight
     };
 
     try{
-        img.setPointerCapture(event.pointerId);
-    }catch(error){
-        console.log('Pointer capture unavailable',error);
-    }
+        video.setPointerCapture(event.pointerId);
+    }catch(error){}
 },{passive:false});
 
-img.addEventListener('pointermove',event=>{
+video.addEventListener('pointermove',event=>{
     if(down && down.pointerId===event.pointerId){
         event.preventDefault();
     }
 },{passive:false});
 
-img.addEventListener('pointerup',async event=>{
+video.addEventListener('pointerup',async event=>{
     if(!down || down.pointerId!==event.pointerId){
         return;
     }
 
     event.preventDefault();
 
+    const state=down;
+
     const start=mapPoint(
-        down.startX,
-        down.startY,
-        down
+        state.startX,
+        state.startY,
+        state
     );
 
     const end=mapPoint(
         event.clientX,
         event.clientY,
-        down
+        state
     );
 
-    const imageWidth=down.imageWidth;
-    const imageHeight=down.imageHeight;
-
     const distance=Math.hypot(
-        event.clientX-down.startX,
-        event.clientY-down.startY
+        event.clientX-state.startX,
+        event.clientY-state.startY
     );
 
     down=null;
@@ -243,8 +375,8 @@ img.addEventListener('pointerup',async event=>{
         await sendTouch('/tap',{
             x:start.x,
             y:start.y,
-            iw:imageWidth,
-            ih:imageHeight
+            iw:state.imageWidth,
+            ih:state.imageHeight
         });
     }else{
         await sendTouch('/swipe',{
@@ -252,20 +384,18 @@ img.addEventListener('pointerup',async event=>{
             y1:start.y,
             x2:end.x,
             y2:end.y,
-            iw:imageWidth,
-            ih:imageHeight,
+            iw:state.imageWidth,
+            ih:state.imageHeight,
             duration:350
         });
     }
-
-    refresh();
 },{passive:false});
 
-img.addEventListener('pointercancel',()=>{
+video.addEventListener('pointercancel',()=>{
     down=null;
 });
 
-img.addEventListener('lostpointercapture',()=>{
+video.addEventListener('lostpointercapture',()=>{
     down=null;
 });
 
@@ -298,10 +428,7 @@ function mapPoint(x,y,state){
 }
 
 async function sendTouch(path,params){
-    if(!code){
-        msg('请先连接平板');
-        return;
-    }
+    if(!code)return;
 
     const query=new URLSearchParams({
         pin:code,
@@ -315,7 +442,6 @@ async function sendTouch(path,params){
         );
 
         msg(await response.text());
-
     }catch(error){
         msg('触控发送失败：'+error.message);
     }
@@ -324,6 +450,18 @@ async function sendTouch(path,params){
 </body>
 </html>"""
     }
+
+    private data class LocalIce(
+        val id: Int,
+        val mid: String?,
+        val lineIndex: Int,
+        val candidate: String
+    )
+
+    private val localIceCandidates =
+        CopyOnWriteArrayList<LocalIce>()
+
+    private val iceSequence = AtomicInteger(0)
 
     override fun serve(session: IHTTPSession): Response {
         return try {
@@ -335,9 +473,8 @@ async function sendTouch(path,params){
                     "text/html; charset=utf-8",
                     PAGE
                 ).apply {
-                    addHeader("Cache-Control", "no-store, no-cache, must-revalidate")
+                    addHeader("Cache-Control", "no-store")
                     addHeader("Pragma", "no-cache")
-                    addHeader("Expires", "0")
                 }
             }
 
@@ -351,14 +488,24 @@ async function sendTouch(path,params){
             }
 
             when (requestPath) {
-                "/frame.jpg" -> handleFrameRequest()
+                "/offer" -> handleOfferRequest()
+
+                "/answer" -> handleAnswerRequest(session)
+
+                "/local-ice" -> handleLocalIceRequest(session)
+
+                "/remote-ice" -> handleRemoteIceRequest(session)
+
                 "/tap" -> handleTapRequest(session)
+
                 "/swipe" -> handleSwipeRequest(session)
 
                 "/home", "/back", "/recents" ->
                     handleNavigationRequest(requestPath)
 
                 "/settings" -> handleSettingsRequest()
+
+                "/frame.jpg" -> handleFrameRequest()
 
                 else -> textResponse(
                     Response.Status.NOT_FOUND,
@@ -367,13 +514,228 @@ async function sendTouch(path,params){
             }
 
         } catch (exception: Exception) {
-            Log.e(TAG, "处理 HTTP 请求时发生错误", exception)
+            Log.e(TAG, "HTTP 请求处理失败", exception)
 
-            textResponse(
+            jsonResponse(
                 Response.Status.INTERNAL_ERROR,
-                "服务器处理请求时发生错误"
+                JSONObject().put(
+                    "error",
+                    exception.message ?: "服务器处理请求失败"
+                )
             )
         }
+    }
+
+    private fun handleOfferRequest(): Response {
+        localIceCandidates.clear()
+        iceSequence.set(0)
+
+        WebRtcManager.onIceCandidate = { candidate ->
+            val entry = LocalIce(
+                id = iceSequence.incrementAndGet(),
+                mid = candidate.sdpMid,
+                lineIndex = candidate.sdpMLineIndex,
+                candidate = candidate.sdp
+            )
+
+            localIceCandidates.add(entry)
+
+            Log.d(TAG, "收到本地 ICE：${entry.id}")
+        }
+
+        if (!WebRtcManager.isInitialized()) {
+            return jsonResponse(
+                Response.Status.SERVICE_UNAVAILABLE,
+                JSONObject().put(
+                    "error",
+                    "WebRTC 尚未初始化，请先启动平板屏幕捕捉"
+                )
+            )
+        }
+
+        if (!WebRtcManager.createConnection()) {
+            return jsonResponse(
+                Response.Status.SERVICE_UNAVAILABLE,
+                JSONObject().put(
+                    "error",
+                    "创建 WebRTC 连接失败：" + WebRtcManager.status()
+                )
+            )
+        }
+
+        val latch = CountDownLatch(1)
+        var offerSdp: String? = null
+
+        WebRtcManager.createOffer { sdp ->
+            offerSdp = sdp
+            latch.countDown()
+        }
+
+        val completed = latch.await(12, TimeUnit.SECONDS)
+
+        if (!completed || offerSdp.isNullOrBlank()) {
+            return jsonResponse(
+                Response.Status.INTERNAL_ERROR,
+                JSONObject().put(
+                    "error",
+                    "创建 Offer 超时或失败"
+                )
+            )
+        }
+
+        return jsonResponse(
+            Response.Status.OK,
+            JSONObject()
+                .put("type", "offer")
+                .put("sdp", offerSdp)
+        )
+    }
+
+    private fun handleAnswerRequest(
+        session: IHTTPSession
+    ): Response {
+        val body = readRequestBody(session)
+
+        if (body.isBlank()) {
+            return jsonResponse(
+                Response.Status.BAD_REQUEST,
+                JSONObject().put("error", "Answer 内容为空")
+            )
+        }
+
+        val sdp = JSONObject(body).optString("sdp", "")
+
+        if (sdp.isBlank()) {
+            return jsonResponse(
+                Response.Status.BAD_REQUEST,
+                JSONObject().put("error", "缺少 SDP")
+            )
+        }
+
+        val latch = CountDownLatch(1)
+        var success = false
+
+        WebRtcManager.setRemoteAnswer(sdp) { result ->
+            success = result
+            latch.countDown()
+        }
+
+        if (!latch.await(10, TimeUnit.SECONDS)) {
+            return jsonResponse(
+                Response.Status.INTERNAL_ERROR,
+                JSONObject().put("error", "设置 Answer 超时")
+            )
+        }
+
+        return if (success) {
+            jsonResponse(
+                Response.Status.OK,
+                JSONObject().put("success", true)
+            )
+        } else {
+            jsonResponse(
+                Response.Status.INTERNAL_ERROR,
+                JSONObject().put(
+                    "error",
+                    "设置远程 Answer 失败"
+                )
+            )
+        }
+    }
+
+    private fun handleLocalIceRequest(
+        session: IHTTPSession
+    ): Response {
+        val since = getParameter(session, "since")
+            ?.toIntOrNull()
+            ?: 0
+
+        val array = JSONArray()
+
+        localIceCandidates
+            .filter { it.id > since }
+            .forEach { item ->
+                array.put(
+                    JSONObject()
+                        .put("id", item.id)
+                        .put("mid", item.mid ?: JSONObject.NULL)
+                        .put("lineIndex", item.lineIndex)
+                        .put("candidate", item.candidate)
+                )
+            }
+
+        return jsonResponse(
+            Response.Status.OK,
+            JSONObject().put("candidates", array)
+        )
+    }
+
+    private fun handleRemoteIceRequest(
+        session: IHTTPSession
+    ): Response {
+        val body = readRequestBody(session)
+
+        if (body.isBlank()) {
+            return jsonResponse(
+                Response.Status.BAD_REQUEST,
+                JSONObject().put("error", "ICE 内容为空")
+            )
+        }
+
+        val json = JSONObject(body)
+
+        val candidate = json.optString("candidate", "")
+        val mid = if (
+            json.isNull("sdpMid")
+        ) {
+            null
+        } else {
+            json.optString("sdpMid")
+        }
+
+        val lineIndex = if (
+            json.isNull("sdpMLineIndex")
+        ) {
+            0
+        } else {
+            json.optInt("sdpMLineIndex", 0)
+        }
+
+        if (candidate.isBlank()) {
+            return jsonResponse(
+                Response.Status.BAD_REQUEST,
+                JSONObject().put("error", "ICE Candidate 无效")
+            )
+        }
+
+        val success = WebRtcManager.addRemoteIceCandidate(
+            mid,
+            lineIndex,
+            candidate
+        )
+
+        return if (success) {
+            jsonResponse(
+                Response.Status.OK,
+                JSONObject().put("success", true)
+            )
+        } else {
+            jsonResponse(
+                Response.Status.INTERNAL_ERROR,
+                JSONObject().put(
+                    "error",
+                    "添加远程 ICE Candidate 失败"
+                )
+            )
+        }
+    }
+
+    private fun readRequestBody(
+        session: IHTTPSession
+    ): String {
+        val files = HashMap<String, String>()
+        session.parseBody(files)
+        return files["postData"] ?: ""
     }
 
     private fun handleFrameRequest(): Response {
@@ -391,14 +753,12 @@ async function sendTouch(path,params){
             "image/jpeg",
             ByteArrayInputStream(frameBytes),
             frameBytes.size.toLong()
-        ).apply {
-            addHeader("Cache-Control", "no-store, no-cache, must-revalidate")
-            addHeader("Pragma", "no-cache")
-            addHeader("Expires", "0")
-        }
+        )
     }
 
-    private fun handleTapRequest(session: IHTTPSession): Response {
+    private fun handleTapRequest(
+        session: IHTTPSession
+    ): Response {
         val touchX = getFloatParameter(session, "x")
         val touchY = getFloatParameter(session, "y")
         val imageWidth = getIntParameter(session, "iw")
@@ -428,9 +788,8 @@ async function sendTouch(path,params){
             .roundToInt()
             .coerceIn(0, screen.second - 1)
 
-        Log.d(TAG, "点击：($screenX, $screenY)")
-
-        val accessibilityService = RemoteAccessibilityService.instance
+        val accessibilityService =
+            RemoteAccessibilityService.instance
 
         if (accessibilityService == null) {
             return textResponse(
@@ -444,14 +803,12 @@ async function sendTouch(path,params){
             screenY.toFloat()
         )
 
-        return if (success) {
-            actionResponse(true, "点击指令已提交")
-        } else {
-            actionResponse(false, "点击指令提交失败")
-        }
+        return actionResponse(success, "点击指令已提交")
     }
 
-    private fun handleSwipeRequest(session: IHTTPSession): Response {
+    private fun handleSwipeRequest(
+        session: IHTTPSession
+    ): Response {
         val startX = getFloatParameter(session, "x1")
         val startY = getFloatParameter(session, "y1")
         val endX = getFloatParameter(session, "x2")
@@ -475,9 +832,10 @@ async function sendTouch(path,params){
             )
         }
 
-        val requestedDuration = getParameter(session, "duration")
-            ?.toLongOrNull()
-            ?: DEFAULT_SWIPE_DURATION
+        val requestedDuration =
+            getParameter(session, "duration")
+                ?.toLongOrNull()
+                ?: DEFAULT_SWIPE_DURATION
 
         val swipeDuration = requestedDuration.coerceIn(
             MIN_SWIPE_DURATION,
@@ -502,12 +860,8 @@ async function sendTouch(path,params){
             .roundToInt()
             .coerceIn(0, screen.second - 1)
 
-        Log.d(
-            TAG,
-            "滑动：($screenX1,$screenY1) -> ($screenX2,$screenY2)，时长：$swipeDuration"
-        )
-
-        val accessibilityService = RemoteAccessibilityService.instance
+        val accessibilityService =
+            RemoteAccessibilityService.instance
 
         if (accessibilityService == null) {
             return textResponse(
@@ -524,11 +878,7 @@ async function sendTouch(path,params){
             swipeDuration
         )
 
-        return if (success) {
-            actionResponse(true, "滑动指令已提交")
-        } else {
-            actionResponse(false, "滑动指令提交失败，请检查无障碍服务")
-        }
+        return actionResponse(success, "滑动指令已提交")
     }
 
     private fun getScreenSize(): Pair<Int, Int> {
@@ -544,8 +894,11 @@ async function sendTouch(path,params){
         )
     }
 
-    private fun handleNavigationRequest(requestPath: String): Response {
-        val accessibilityService = RemoteAccessibilityService.instance
+    private fun handleNavigationRequest(
+        requestPath: String
+    ): Response {
+        val accessibilityService =
+            RemoteAccessibilityService.instance
 
         if (accessibilityService == null) {
             return textResponse(
@@ -570,10 +923,9 @@ async function sendTouch(path,params){
             )
         }
 
-        val actionSucceeded =
+        return actionResponse(
             accessibilityService.performGlobalAction(globalAction)
-
-        return actionResponse(actionSucceeded)
+        )
     }
 
     private fun handleSettingsRequest(): Response {
@@ -588,7 +940,6 @@ async function sendTouch(path,params){
                 Response.Status.OK,
                 "已请求打开授权设置"
             )
-
         } catch (exception: Exception) {
             Log.e(TAG, "无法打开无障碍设置", exception)
 
@@ -627,7 +978,10 @@ async function sendTouch(path,params){
         successMessage: String = "OK"
     ): Response {
         return if (actionSucceeded) {
-            textResponse(Response.Status.OK, successMessage)
+            textResponse(
+                Response.Status.OK,
+                successMessage
+            )
         } else {
             textResponse(
                 Response.Status.SERVICE_UNAVAILABLE,
@@ -645,5 +999,18 @@ async function sendTouch(path,params){
             "text/plain; charset=utf-8",
             message
         )
+    }
+
+    private fun jsonResponse(
+        status: Response.Status,
+        json: JSONObject
+    ): Response {
+        return newFixedLengthResponse(
+            status,
+            "application/json; charset=utf-8",
+            json.toString()
+        ).apply {
+            addHeader("Cache-Control", "no-store")
+        }
     }
 }
