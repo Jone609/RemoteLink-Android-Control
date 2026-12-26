@@ -45,27 +45,81 @@ p{color:#a7b7ce;font-size:13px}
 input,button{font:inherit;border-radius:11px;padding:12px;border:1px solid #3b5270;background:#0c192b;color:white}
 input{width:100%;margin:8px 0}
 button{background:#397ff0;border:0;margin:5px 3px 5px 0}
-#view{
-display:block;width:100%;max-height:70vh;object-fit:contain;
-background:#050a12;border-radius:12px;touch-action:none;
-user-select:none;-webkit-user-select:none;
-}
+#view{display:block;width:100%;max-height:70vh;object-fit:contain;background:#050a12;border-radius:12px;touch-action:none;user-select:none;-webkit-user-select:none}
 #msg{color:#a7b7ce;font-size:12px;min-height:20px}
+.stats{margin-top:14px;padding:14px;background:#0c192b;border:1px solid #30445f;border-radius:12px}
+.stats h3{margin:0 0 12px;font-size:16px}
+.stats-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.stat{padding:10px;background:#142238;border-radius:9px;min-width:0}
+.stat small{display:block;color:#9db0ca;font-size:12px;margin-bottom:5px}
+.stat strong{font-size:18px;font-weight:600;overflow-wrap:anywhere}
+.note{font-size:11px;color:#8296b2;margin-top:10px;line-height:1.6}
 </style>
 </head>
 <body>
 <div class="card">
 <h2>RemoteLink</h2>
 <p>请在平板 RemoteLink 主界面查看 6 位配对码。iPhone 与平板必须连接同一 Wi-Fi。</p>
+
 <input id="pin" inputmode="numeric" maxlength="6" placeholder="输入 6 位配对码">
+
 <button onclick="connect()">连接</button>
+<button onclick="disconnect()">断开连接</button>
+
 <p id="msg">等待配对</p>
+
 <video id="view" autoplay playsinline muted></video>
+
+<div class="stats">
+<h3>实时视频性能</h3>
+<div class="stats-grid">
+
+<div class="stat">
+<small>接收 / 解码 FPS</small>
+<strong id="fps">--</strong>
+</div>
+
+<div class="stat">
+<small>视频分辨率</small>
+<strong id="resolution">--</strong>
+</div>
+
+<div class="stat">
+<small>解码丢帧</small>
+<strong id="dropped">--</strong>
+</div>
+
+<div class="stat">
+<small>网络丢包</small>
+<strong id="lost">--</strong>
+</div>
+
+<div class="stat">
+<small>网络 RTT</small>
+<strong id="rtt">--</strong>
+</div>
+
+<div class="stat">
+<small>已接收视频帧</small>
+<strong id="received">--</strong>
+</div>
+
+</div>
+
+<div class="note">
+FPS：每秒实际解码的视频帧数。<br>
+解码丢帧：浏览器未能正常解码的帧数。<br>
+网络丢包：WebRTC 统计的网络丢失数据包。<br>
+RTT：网络往返时间，不等于单向操作延迟。
+</div>
+</div>
+
 <div>
 <button onclick="act('back')">返回</button>
 <button onclick="act('home')">主页</button>
 <button onclick="act('recents')">多任务</button>
 </div>
+
 <p>在屏幕画面上点击或滑动即可发送触控。</p>
 </div>
 
@@ -73,16 +127,34 @@ user-select:none;-webkit-user-select:none;
 let code='';
 let pc=null;
 let pollTimer=null;
+let statsTimer=null;
 let down=null;
 let answerReady=false;
 let remoteIceQueue=[];
 let lastIceId=0;
 let polling=false;
+let previousDecoded=null;
+let previousStatsTime=0;
 
 const video=document.getElementById('view');
 
 function msg(text){
     document.getElementById('msg').textContent=text;
+}
+
+function setStat(id,value){
+    document.getElementById(id).textContent=value;
+}
+
+function resetStats(){
+    setStat('fps','--');
+    setStat('resolution','--');
+    setStat('dropped','--');
+    setStat('lost','--');
+    setStat('rtt','--');
+    setStat('received','--');
+    previousDecoded=null;
+    previousStatsTime=0;
 }
 
 async function postJson(path,data){
@@ -114,7 +186,7 @@ async function connect(){
     }
 
     disconnect();
-
+    resetStats();
     msg('正在建立 WebRTC 连接…');
 
     try{
@@ -143,14 +215,17 @@ async function connect(){
 
             if(state==='connected'){
                 msg('实时视频已连接');
+                startStats();
             }else if(state==='connecting'){
                 msg('正在连接视频…');
             }else if(state==='disconnected'){
                 msg('连接暂时中断');
             }else if(state==='failed'){
                 msg('连接失败，请检查网络');
+                stopStats();
             }else if(state==='closed'){
                 msg('连接已关闭');
+                stopStats();
             }
         };
 
@@ -203,7 +278,6 @@ async function connect(){
         }
 
         startIcePolling();
-
         msg('信令交换完成，正在等待视频画面…');
 
     }catch(error){
@@ -268,14 +342,127 @@ async function pollLocalIce(){
     }
 }
 
+function startStats(){
+    stopStats();
+    resetStats();
+    updateStats();
+    statsTimer=setInterval(updateStats,1000);
+}
+
+function stopStats(){
+    if(statsTimer){
+        clearInterval(statsTimer);
+        statsTimer=null;
+    }
+}
+
+async function updateStats(){
+    const current=pc;
+
+    if(!current || current.connectionState==='closed'){
+        return;
+    }
+
+    try{
+        const report=await current.getStats();
+
+        let inbound=null;
+        let candidatePair=null;
+
+        report.forEach(stat=>{
+            if(
+                stat.type==='inbound-rtp' &&
+                (stat.kind==='video' || stat.mediaType==='video')
+            ){
+                inbound=stat;
+            }
+
+            if(
+                stat.type==='candidate-pair' &&
+                stat.state==='succeeded' &&
+                (stat.selected===true || stat.nominated===true)
+            ){
+                candidatePair=stat;
+            }
+        });
+
+        if(!inbound){
+            setStat('fps','等待视频');
+            return;
+        }
+
+        const now=performance.now();
+        const decoded=inbound.framesDecoded;
+
+        if(typeof decoded==='number'){
+            if(previousDecoded!==null && previousStatsTime>0){
+                const seconds=(now-previousStatsTime)/1000;
+                const delta=decoded-previousDecoded;
+
+                if(seconds>0 && delta>=0){
+                    setStat('fps',(delta/seconds).toFixed(1));
+                }
+            }
+
+            previousDecoded=decoded;
+            previousStatsTime=now;
+        }
+
+        if(inbound.frameWidth && inbound.frameHeight){
+            setStat(
+                'resolution',
+                inbound.frameWidth+' × '+inbound.frameHeight
+            );
+        }
+
+        if(typeof inbound.framesDropped==='number'){
+            setStat('dropped',inbound.framesDropped);
+        }else{
+            setStat('dropped','浏览器未提供');
+        }
+
+        if(typeof inbound.packetsLost==='number'){
+            setStat('lost',inbound.packetsLost);
+        }else{
+            setStat('lost','--');
+        }
+
+        if(
+            candidatePair &&
+            typeof candidatePair.currentRoundTripTime==='number'
+        ){
+            setStat(
+                'rtt',
+                (candidatePair.currentRoundTripTime*1000).toFixed(1)+' ms'
+            );
+        }else{
+            setStat('rtt','--');
+        }
+
+        if(typeof inbound.framesReceived==='number'){
+            setStat('received',inbound.framesReceived);
+        }else if(typeof decoded==='number'){
+            setStat('received',decoded);
+        }
+
+    }catch(error){
+        console.error('读取性能统计失败',error);
+    }
+}
+
 function disconnect(){
+    stopStats();
+
     if(pollTimer){
         clearInterval(pollTimer);
         pollTimer=null;
     }
 
     if(pc){
-        try{pc.close();}catch(error){}
+        try{
+            pc.close();
+        }catch(error){}
+
         pc=null;
     }
 
@@ -285,6 +472,9 @@ function disconnect(){
     lastIceId=0;
     polling=false;
     down=null;
+
+    resetStats();
+    msg('连接已断开');
 }
 
 async function act(name){
@@ -300,6 +490,7 @@ async function act(name){
         );
 
         msg(await response.text());
+
     }catch(error){
         msg('操作失败：'+error.message);
     }
@@ -442,6 +633,7 @@ async function sendTouch(path,params){
         );
 
         msg(await response.text());
+
     }catch(error){
         msg('触控发送失败：'+error.message);
     }
@@ -489,22 +681,16 @@ async function sendTouch(path,params){
 
             when (requestPath) {
                 "/offer" -> handleOfferRequest()
-
                 "/answer" -> handleAnswerRequest(session)
-
                 "/local-ice" -> handleLocalIceRequest(session)
-
                 "/remote-ice" -> handleRemoteIceRequest(session)
-
                 "/tap" -> handleTapRequest(session)
-
                 "/swipe" -> handleSwipeRequest(session)
 
                 "/home", "/back", "/recents" ->
                     handleNavigationRequest(requestPath)
 
                 "/settings" -> handleSettingsRequest()
-
                 "/frame.jpg" -> handleFrameRequest()
 
                 else -> textResponse(
@@ -683,19 +869,15 @@ async function sendTouch(path,params){
         }
 
         val json = JSONObject(body)
-
         val candidate = json.optString("candidate", "")
-        val mid = if (
-            json.isNull("sdpMid")
-        ) {
+
+        val mid = if (json.isNull("sdpMid")) {
             null
         } else {
             json.optString("sdpMid")
         }
 
-        val lineIndex = if (
-            json.isNull("sdpMLineIndex")
-        ) {
+        val lineIndex = if (json.isNull("sdpMLineIndex")) {
             0
         } else {
             json.optInt("sdpMLineIndex", 0)
@@ -940,6 +1122,7 @@ async function sendTouch(path,params){
                 Response.Status.OK,
                 "已请求打开授权设置"
             )
+
         } catch (exception: Exception) {
             Log.e(TAG, "无法打开无障碍设置", exception)
 
