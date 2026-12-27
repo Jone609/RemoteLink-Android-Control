@@ -241,6 +241,12 @@ let previousStats=null;
 let previousDisplayFrames=null;
 let previousStatsTime=0;
 
+/* requestVideoFrameCallback 显示帧采样状态 */
+let displayFrameCallbackId=null;
+let displayFrameCallbackActive=false;
+let displayFrameCount=0;
+let previousPresentedFrameCount=null;
+
 const video=document.getElementById('view');
 const connectBtn=document.getElementById('connectBtn');
 
@@ -286,6 +292,73 @@ function setMetric(id,value){
  if(element)element.textContent=value;
 }
 
+/* 启动浏览器真实视频呈现帧采样 */
+function startDisplayFrameTracking(id,peer){
+ stopDisplayFrameTracking();
+
+ if(
+  !isCurrent(id,peer)||
+  typeof video.requestVideoFrameCallback!=='function'
+ ){
+  return false;
+ }
+
+ displayFrameCallbackActive=true;
+ displayFrameCount=0;
+ previousPresentedFrameCount=null;
+
+ function scheduleNextFrame(){
+  if(
+   !displayFrameCallbackActive||
+   !isCurrent(id,peer)
+  ){
+   return;
+  }
+
+  try{
+   displayFrameCallbackId=video.requestVideoFrameCallback(()=>{
+    if(
+     !displayFrameCallbackActive||
+     !isCurrent(id,peer)
+    ){
+     return;
+    }
+
+    displayFrameCount++;
+    scheduleNextFrame();
+   });
+  }catch(error){
+   console.warn('requestVideoFrameCallback 采样失败：',error);
+   displayFrameCallbackActive=false;
+   displayFrameCallbackId=null;
+  }
+ }
+
+ scheduleNextFrame();
+ return displayFrameCallbackActive;
+}
+
+/* 停止视频呈现帧采样，防止重复注册 */
+function stopDisplayFrameTracking(){
+ displayFrameCallbackActive=false;
+
+ if(
+  displayFrameCallbackId!==null&&
+  typeof video.cancelVideoFrameCallback==='function'
+ ){
+  try{
+   video.cancelVideoFrameCallback(displayFrameCallbackId);
+  }catch(error){
+   console.warn('取消视频帧回调失败：',error);
+  }
+ }
+
+ displayFrameCallbackId=null;
+ displayFrameCount=0;
+ previousPresentedFrameCount=null;
+}
+
+/* 重置全部性能指标 */
 function resetMetrics(state){
  stopMetrics();
 
@@ -309,6 +382,9 @@ function stopMetrics(){
   clearTimeout(statsTimer);
   statsTimer=null;
  }
+
+ stopDisplayFrameTracking();
+
  statsGeneration++;
  statsBusy=false;
  previousStats=null;
@@ -322,6 +398,9 @@ function startMetrics(id,peer){
  stopMetrics();
 
  const currentStatsGeneration=statsGeneration;
+
+ startDisplayFrameTracking(id,peer);
+
  document.getElementById('performanceState').textContent='正在采集';
  document.getElementById('performanceDot').className='performance-state-dot active';
  document.getElementById('performanceFoot').textContent=
@@ -494,10 +573,24 @@ function collectMetrics(id,peer,runId){
    previousStats=null;
   }
 
-  /* 优先使用浏览器视频播放质量统计 */
+  /* 显示 FPS：优先统计真正呈现到屏幕的视频帧 */
   let displayFps=null;
 
-  if(typeof video.getVideoPlaybackQuality==='function'){
+  if(displayFrameCallbackActive){
+   const currentPresentedFrames=displayFrameCount;
+
+   if(
+    previousPresentedFrameCount!==null&&
+    elapsed>0&&
+    currentPresentedFrames>=previousPresentedFrameCount
+   ){
+    displayFps=
+     (currentPresentedFrames-previousPresentedFrameCount)/elapsed;
+   }
+
+   previousPresentedFrameCount=currentPresentedFrames;
+  }else if(typeof video.getVideoPlaybackQuality==='function'){
+   /* 兼容不支持 requestVideoFrameCallback 的浏览器 */
    try{
     const quality=video.getVideoPlaybackQuality();
     const totalFrames=numberOrNull(quality.totalVideoFrames);
@@ -545,10 +638,15 @@ function collectMetrics(id,peer,runId){
 
   const duration=(performance.now()-startedAt).toFixed(0);
 
+  const displayMethod=displayFrameCallbackActive?
+   '视频帧回调':
+   '播放质量备用统计';
+
   document.getElementById('performanceFoot').textContent=
    'WebRTC：'+connectionState+
    ' · ICE：'+iceState+
-   ' · 本次统计耗时：'+duration+'ms。部分指标由浏览器决定是否提供。';
+   ' · 显示 FPS：'+displayMethod+
+   ' · 本次统计耗时：'+duration+'ms。';
 
  }).catch(error=>{
   if(isCurrent(id,peer)&&runId===statsGeneration){
