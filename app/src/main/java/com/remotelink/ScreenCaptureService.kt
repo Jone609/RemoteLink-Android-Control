@@ -1,5 +1,6 @@
 package com.remotelink
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,22 +9,30 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import android.widget.Toast
 
 class ScreenCaptureService : Service() {
 
     companion object {
         const val ACTION_START = "com.remotelink.START_CAPTURE"
+        const val ACTION_STOP = "com.remotelink.STOP_CAPTURE"
+
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "projection_data"
 
-        private const val CHANNEL_ID = "remotelink_capture"
+        private const val TAG = "RivoScreenCapture"
+        private const val CHANNEL_ID = "rivo_capture"
         private const val NOTIFICATION_ID = 1001
     }
+
+    private var captureStarted = false
+    private var foregroundStarted = false
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        Log.i(TAG, "Rivo 屏幕采集服务已创建")
     }
 
     override fun onStartCommand(
@@ -32,12 +41,29 @@ class ScreenCaptureService : Service() {
         startId: Int
     ): Int {
 
-        if (intent?.action != ACTION_START) {
-            stopSelf()
+        // 主动停止
+        if (intent?.action == ACTION_STOP) {
+            stopCapture()
+            stopSelfResult(startId)
             return START_NOT_STICKY
         }
 
-        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+        // 已经在采集，不重复启动
+        if (captureStarted) {
+            Log.d(TAG, "屏幕采集已经运行，忽略重复启动")
+            return START_NOT_STICKY
+        }
+
+        if (intent?.action != ACTION_START) {
+            Log.w(TAG, "无效的启动请求")
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+
+        val resultCode = intent.getIntExtra(
+            EXTRA_RESULT_CODE,
+            0
+        )
 
         @Suppress("DEPRECATION")
         val data = if (Build.VERSION.SDK_INT >= 33) {
@@ -49,31 +75,16 @@ class ScreenCaptureService : Service() {
             intent.getParcelableExtra(EXTRA_DATA)
         }
 
-        if (data == null || resultCode == 0) {
-            stopSelf()
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            Log.e(TAG, "屏幕授权无效，无法启动采集")
+            stopSelfResult(startId)
             return START_NOT_STICKY
         }
 
         try {
-            val notification = Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("RemoteLink 屏幕共享")
-                .setContentText("正在启动实时视频捕捉")
-                .setSmallIcon(android.R.drawable.ic_menu_view)
-                .setOngoing(true)
-                .build()
+            startCaptureForeground()
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                )
-            } else {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification
-                )
-            }
+            Log.i(TAG, "正在启动 WebRTC 屏幕采集")
 
             val started = WebRtcManager.startScreenCapture(
                 this,
@@ -81,52 +92,132 @@ class ScreenCaptureService : Service() {
             )
 
             if (started) {
+                captureStarted = true
+
+                Log.i(TAG, "Rivo 屏幕采集启动成功")
+
                 Toast.makeText(
                     this,
-                    "实时视频捕捉已启动",
+                    "Rivo 实时屏幕共享已启动",
                     Toast.LENGTH_SHORT
                 ).show()
+
             } else {
+                Log.e(
+                    TAG,
+                    "屏幕采集启动失败：${WebRtcManager.status()}"
+                )
+
                 Toast.makeText(
                     this,
                     WebRtcManager.status(),
                     Toast.LENGTH_LONG
                 ).show()
 
-                stopSelf()
+                stopCapture()
+                stopSelfResult(startId)
             }
 
         } catch (e: Exception) {
+            Log.e(TAG, "屏幕采集启动异常", e)
+
             Toast.makeText(
                 this,
-                "视频捕捉启动失败：" + e.message,
+                "Rivo 屏幕采集启动失败",
                 Toast.LENGTH_LONG
             ).show()
 
-            WebRtcManager.stopScreenCapture()
-            stopSelf()
+            stopCapture()
+            stopSelfResult(startId)
         }
 
         return START_NOT_STICKY
     }
 
+    /**
+     * 启动前台服务
+     */
+    private fun startCaptureForeground() {
+        val notification = Notification.Builder(
+            this,
+            CHANNEL_ID
+        )
+            .setContentTitle("Rivo 屏幕共享")
+            .setContentText("正在安全传输实时屏幕画面")
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setOngoing(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(
+                NOTIFICATION_ID,
+                notification
+            )
+        }
+
+        foregroundStarted = true
+    }
+
+    /**
+     * 创建通知渠道
+     */
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "RemoteLink 屏幕共享",
+                "Rivo 屏幕共享",
                 NotificationManager.IMPORTANCE_LOW
-            )
+            ).apply {
+                description = "Rivo 远程屏幕采集运行状态"
+                setShowBadge(false)
+            }
 
             getSystemService(NotificationManager::class.java)
                 .createNotificationChannel(channel)
         }
     }
 
+    /**
+     * 停止采集并清理资源
+     */
+    private fun stopCapture() {
+        try {
+            WebRtcManager.stopScreenCapture()
+        } catch (e: Exception) {
+            Log.e(TAG, "停止屏幕采集时发生异常", e)
+        }
+
+        captureStarted = false
+
+        if (foregroundStarted) {
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (e: Exception) {
+                Log.e(TAG, "清理前台通知失败", e)
+            }
+
+            foregroundStarted = false
+        }
+
+        Log.i(TAG, "Rivo 屏幕采集资源已清理")
+    }
+
     override fun onDestroy() {
-        WebRtcManager.stopScreenCapture()
+        stopCapture()
+
+        Log.i(TAG, "Rivo 屏幕采集服务已销毁")
+
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onBind(intent: Intent?): IBinder? {
+        return null
+    }
 }
