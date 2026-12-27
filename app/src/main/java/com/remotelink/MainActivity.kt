@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -94,9 +95,9 @@ class MainActivity : Activity() {
 
         scrollView.addView(
             root,
-            ScrollView.LayoutParams(
-                ScrollView.LayoutParams.MATCH_PARENT,
-                ScrollView.LayoutParams.WRAP_CONTENT
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
 
@@ -129,12 +130,7 @@ class MainActivity : Activity() {
         }
 
         brandColumn.addView(
-            text(
-                "Rivo",
-                26f,
-                COLOR_TEXT,
-                true
-            )
+            text("Rivo", 26f, COLOR_TEXT, true)
         )
 
         brandColumn.addView(
@@ -154,7 +150,6 @@ class MainActivity : Activity() {
         )
 
         root.addView(header)
-
         root.addView(space(25))
 
         // 设备状态卡片
@@ -194,12 +189,7 @@ class MainActivity : Activity() {
         )
 
         deviceInfo.addView(
-            text(
-                "Rivo 远程控制服务",
-                11f,
-                COLOR_MUTED,
-                false
-            )
+            text("Rivo 远程控制服务", 11f, COLOR_MUTED, false)
         )
 
         deviceRow.addView(
@@ -227,9 +217,7 @@ class MainActivity : Activity() {
         )
 
         statusCard.addView(serviceView)
-
         root.addView(statusCard)
-
         root.addView(space(18))
 
         // 配对信息卡片
@@ -271,7 +259,6 @@ class MainActivity : Activity() {
         }
 
         connectionCard.addView(pinView)
-
         connectionCard.addView(space(9))
 
         val copyButton = secondaryButton("复制配对码")
@@ -286,7 +273,6 @@ class MainActivity : Activity() {
         }
 
         connectionCard.addView(copyButton)
-
         connectionCard.addView(space(18))
 
         connectionCard.addView(
@@ -307,7 +293,6 @@ class MainActivity : Activity() {
         }
 
         connectionCard.addView(addressView)
-
         connectionCard.addView(space(9))
 
         val copyAddressButton = secondaryButton("复制设备地址")
@@ -336,9 +321,7 @@ class MainActivity : Activity() {
         }
 
         connectionCard.addView(copyAddressButton)
-
         root.addView(connectionCard)
-
         root.addView(space(18))
 
         // 授权状态
@@ -358,7 +341,6 @@ class MainActivity : Activity() {
         )
 
         authorizationCard.addView(accessibilityView)
-
         authorizationCard.addView(space(13))
 
         val accessibilityButton = primaryButton(
@@ -376,21 +358,16 @@ class MainActivity : Activity() {
         }
 
         authorizationCard.addView(accessibilityButton)
-
         authorizationCard.addView(space(10))
 
-        val captureButton = secondaryButton(
-            "开启屏幕共享"
-        )
+        val captureButton = secondaryButton("开启屏幕共享")
 
         captureButton.setOnClickListener {
             requestScreenCapture()
         }
 
         authorizationCard.addView(captureButton)
-
         root.addView(authorizationCard)
-
         root.addView(space(18))
 
         // 服务控制
@@ -413,30 +390,23 @@ class MainActivity : Activity() {
 
         serviceCard.addView(space(15))
 
-        val startButton = primaryButton(
-            "启动 Rivo 远程服务"
-        )
+        val startButton = primaryButton("启动 Rivo 远程服务")
 
         startButton.setOnClickListener {
             startServer()
         }
 
         serviceCard.addView(startButton)
-
         serviceCard.addView(space(10))
 
-        val stopButton = secondaryButton(
-            "停止远程服务"
-        )
+        val stopButton = secondaryButton("停止远程服务")
 
         stopButton.setOnClickListener {
             stopRemoteLink()
         }
 
         serviceCard.addView(stopButton)
-
         root.addView(serviceCard)
-
         root.addView(space(20))
 
         // 使用说明
@@ -458,9 +428,7 @@ class MainActivity : Activity() {
         }
 
         instructionCard.addView(instructionView)
-
         root.addView(instructionCard)
-
         root.addView(space(20))
 
         root.addView(
@@ -480,9 +448,7 @@ class MainActivity : Activity() {
 
     private fun render(extra: String) {
         val ip = localIp()
-
-        val accessibilityEnabled =
-            isAccessibilityServiceEnabled()
+        val accessibilityEnabled = isAccessibilityServiceEnabled()
 
         pinView.text = pin
 
