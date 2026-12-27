@@ -3,8 +3,12 @@ package com.remotelink
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicLong
 
 class RemoteAccessibilityService : AccessibilityService() {
 
@@ -12,41 +16,80 @@ class RemoteAccessibilityService : AccessibilityService() {
         @Volatile
         var instance: RemoteAccessibilityService? = null
 
-        private const val TAG = "RemoteLinkGesture"
+        private const val TAG = "RivoGesture"
+        private const val DEFAULT_TAP_DURATION = 90L
+        private const val MIN_SWIPE_DURATION = 100L
+        private const val MAX_SWIPE_DURATION = 1500L
+        private const val GESTURE_TIMEOUT = 5000L
     }
+
+    private data class PendingGesture(
+        val id: Long,
+        val gesture: GestureDescription,
+        val action: String
+    )
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val gestureQueue = ArrayDeque<PendingGesture>()
+    private val gestureLock = Any()
+    private val gestureIds = AtomicLong(0)
+
+    // 以下状态只在主线程中操作
+    private var activeGestureId: Long? = null
+    private var activeTimeout: Runnable? = null
+    private var serviceReady = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+
+        serviceReady = true
         instance = this
-        Log.d(TAG, "无障碍服务已连接")
+
+        Log.i(TAG, "Rivo 无障碍服务已连接")
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // 暂不需要监听界面事件
+    }
 
     override fun onInterrupt() {
-        Log.w(TAG, "手势服务被中断")
+        Log.w(TAG, "无障碍服务收到中断")
     }
 
+    /**
+     * 点击
+     */
     fun tap(x: Float, y: Float): Boolean {
-        if (!x.isFinite() || !y.isFinite()) return false
+        if (!isValidCoordinate(x, y)) {
+            Log.w(TAG, "点击坐标无效：$x, $y")
+            return false
+        }
 
         val path = Path().apply {
             moveTo(x, y)
         }
 
-        val gesture = GestureDescription.Builder()
-            .addStroke(
-                GestureDescription.StrokeDescription(
-                    path,
-                    0,
-                    90
+        val gesture = try {
+            GestureDescription.Builder()
+                .addStroke(
+                    GestureDescription.StrokeDescription(
+                        path,
+                        0,
+                        DEFAULT_TAP_DURATION
+                    )
                 )
-            )
-            .build()
+                .build()
+        } catch (e: Exception) {
+            Log.e(TAG, "创建点击手势失败", e)
+            return false
+        }
 
-        return dispatch(gesture, "点击")
+        return enqueueGesture(gesture, "点击")
     }
 
+    /**
+     * 滑动
+     */
     fun swipe(
         x1: Float,
         y1: Float,
@@ -56,85 +99,259 @@ class RemoteAccessibilityService : AccessibilityService() {
     ): Boolean {
 
         if (
-            !x1.isFinite() ||
-            !y1.isFinite() ||
-            !x2.isFinite() ||
-            !y2.isFinite()
+            !isValidCoordinate(x1, y1) ||
+            !isValidCoordinate(x2, y2)
         ) {
-            Log.e(TAG, "滑动坐标无效")
+            Log.w(TAG, "滑动坐标无效")
             return false
         }
 
         if (x1 == x2 && y1 == y2) {
-            Log.e(TAG, "滑动起点和终点相同")
+            Log.w(TAG, "滑动起点和终点相同")
             return false
         }
+
+        val safeDuration = duration.coerceIn(
+            MIN_SWIPE_DURATION,
+            MAX_SWIPE_DURATION
+        )
 
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
         }
 
-        val gesture = GestureDescription.Builder()
-            .addStroke(
-                GestureDescription.StrokeDescription(
-                    path,
-                    0,
-                    duration.coerceIn(100, 1500)
+        val gesture = try {
+            GestureDescription.Builder()
+                .addStroke(
+                    GestureDescription.StrokeDescription(
+                        path,
+                        0,
+                        safeDuration
+                    )
                 )
-            )
-            .build()
+                .build()
+        } catch (e: Exception) {
+            Log.e(TAG, "创建滑动手势失败", e)
+            return false
+        }
 
-        return dispatch(gesture, "滑动")
+        return enqueueGesture(gesture, "滑动")
     }
 
-    private fun dispatch(
+    /**
+     * 坐标检查
+     */
+    private fun isValidCoordinate(
+        x: Float,
+        y: Float
+    ): Boolean {
+        return x.isFinite() &&
+            y.isFinite() &&
+            x >= 0f &&
+            y >= 0f
+    }
+
+    /**
+     * 加入手势队列
+     *
+     * 返回 true 表示手势已进入 Rivo 队列，
+     * 不代表 Android 已经完成实际触控。
+     */
+    private fun enqueueGesture(
         gesture: GestureDescription,
         action: String
     ): Boolean {
-        return try {
+
+        if (!serviceReady || instance !== this) {
+            Log.w(TAG, "无障碍服务尚未就绪")
+            return false
+        }
+
+        val pending = PendingGesture(
+            id = gestureIds.incrementAndGet(),
+            gesture = gesture,
+            action = action
+        )
+
+        synchronized(gestureLock) {
+            if (!serviceReady) {
+                return false
+            }
+
+            gestureQueue.addLast(pending)
+        }
+
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            processNextGesture()
+        } else {
+            mainHandler.post {
+                processNextGesture()
+            }
+        }
+
+        Log.d(TAG, "$action 已进入手势队列，ID=${pending.id}")
+        return true
+    }
+
+    /**
+     * 主线程按顺序执行手势
+     */
+    private fun processNextGesture() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post {
+                processNextGesture()
+            }
+            return
+        }
+
+        if (!serviceReady || activeGestureId != null) {
+            return
+        }
+
+        val pending = synchronized(gestureLock) {
+            if (gestureQueue.isEmpty()) {
+                null
+            } else {
+                gestureQueue.removeFirst()
+            }
+        } ?: return
+
+        activeGestureId = pending.id
+
+        Log.d(
+            TAG,
+            "开始执行${pending.action}，ID=${pending.id}"
+        )
+
+        val timeout = Runnable {
+            finishGesture(
+                pending.id,
+                "${pending.action}执行超时"
+            )
+        }
+
+        activeTimeout = timeout
+        mainHandler.postDelayed(timeout, GESTURE_TIMEOUT)
+
+        try {
             val accepted = dispatchGesture(
-                gesture,
+                pending.gesture,
                 object : GestureResultCallback() {
 
                     override fun onCompleted(
                         gestureDescription: GestureDescription
                     ) {
-                        Log.d(TAG, "$action 手势执行完成")
+                        finishGesture(
+                            pending.id,
+                            "${pending.action}执行完成"
+                        )
                     }
 
                     override fun onCancelled(
                         gestureDescription: GestureDescription
                     ) {
-                        Log.e(TAG, "$action 手势被取消")
+                        finishGesture(
+                            pending.id,
+                            "${pending.action}被系统取消"
+                        )
                     }
                 },
-                null
+                mainHandler
             )
 
-            Log.d(TAG, "$action 手势提交结果：$accepted")
-            accepted
+            if (!accepted) {
+                finishGesture(
+                    pending.id,
+                    "${pending.action}未被系统接受"
+                )
+            }
 
         } catch (e: Exception) {
-            Log.e(TAG, "$action 手势执行异常", e)
-            false
+            Log.e(TAG, "${pending.action}执行异常", e)
+
+            finishGesture(
+                pending.id,
+                "${pending.action}执行异常"
+            )
         }
+    }
+
+    /**
+     * 当前手势结束，继续执行下一个
+     */
+    private fun finishGesture(
+        gestureId: Long,
+        result: String
+    ) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post {
+                finishGesture(gestureId, result)
+            }
+            return
+        }
+
+        if (activeGestureId != gestureId) {
+            return
+        }
+
+        activeTimeout?.let {
+            mainHandler.removeCallbacks(it)
+        }
+
+        activeTimeout = null
+        activeGestureId = null
+
+        Log.d(TAG, "$result，ID=$gestureId")
+
+        if (serviceReady) {
+            processNextGesture()
+        }
+    }
+
+    /**
+     * 清理待执行手势
+     */
+    private fun clearGestureQueue() {
+        synchronized(gestureLock) {
+            gestureQueue.clear()
+        }
+
+        activeTimeout?.let {
+            mainHandler.removeCallbacks(it)
+        }
+
+        activeTimeout = null
+        activeGestureId = null
     }
 
     override fun onUnbind(
         intent: android.content.Intent?
     ): Boolean {
+
+        serviceReady = false
+        clearGestureQueue()
+
         if (instance === this) {
             instance = null
         }
+
+        Log.w(TAG, "Rivo 无障碍服务已解绑")
 
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        serviceReady = false
+        clearGestureQueue()
+
+        mainHandler.removeCallbacksAndMessages(null)
+
         if (instance === this) {
             instance = null
         }
+
+        Log.w(TAG, "Rivo 无障碍服务已销毁")
 
         super.onDestroy()
     }
