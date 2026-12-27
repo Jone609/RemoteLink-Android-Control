@@ -221,7 +221,7 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
  body{padding-left:25px;padding-right:25px}
 }
 
-/* Rivo 沉浸式远程操控 */
+/* 保留沉浸式样式，仅供将来手动启用，不再自动启用 */
 body.control-mode{
  padding:0;
  margin:0;
@@ -399,13 +399,15 @@ let polling=false;
 
 const video=document.getElementById('view');
 
+/* 修改：连接成功后不再自动进入沉浸式全屏 */
 function enterControlMode(){
- document.body.classList.add('control-mode');
+ document.body.classList.remove('control-mode');
  document.getElementById('deviceState').textContent='已连接';
  document.getElementById('videoState').textContent='LIVE';
  video.style.pointerEvents='auto';
 }
 
+/* 断开连接后恢复普通页面 */
 function exitControlMode(){
  document.body.classList.remove('control-mode');
  video.style.pointerEvents='auto';
@@ -1031,7 +1033,7 @@ async function sendTouch(path,params){
         if (accessibilityService == null) {
             return textResponse(
                 Response.Status.SERVICE_UNAVAILABLE,
-                "无障碍服务未连接，请在平板开启 RemoteLink 无障碍服务"
+                "无障碍服务未连接，请在平板开启 Rivo 无障碍服务"
             )
         }
 
@@ -1103,7 +1105,7 @@ async function sendTouch(path,params){
         if (accessibilityService == null) {
             return textResponse(
                 Response.Status.SERVICE_UNAVAILABLE,
-                "无障碍服务未连接，请在平板开启 RemoteLink 无障碍服务"
+                "无障碍服务未连接，请在平板开启 Rivo 无障碍服务"
             )
         }
 
