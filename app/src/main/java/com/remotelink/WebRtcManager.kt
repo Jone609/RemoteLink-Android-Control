@@ -7,6 +7,8 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import org.webrtc.*
 import java.util.ArrayList
+import kotlin.math.floor
+import kotlin.math.min
 
 data class PerformanceStats(
     val fps: Double? = null,
@@ -20,7 +22,14 @@ data class PerformanceStats(
 
 object WebRtcManager {
 
-    private const val TARGET_FPS = 60
+    // 稳定优先：先以30 FPS为目标
+    private const val TARGET_FPS = 30
+
+    // 横屏最大1920x1080，竖屏最大1080x1920
+    private const val MAX_LANDSCAPE_WIDTH = 1920
+    private const val MAX_LANDSCAPE_HEIGHT = 1080
+    private const val MAX_PORTRAIT_WIDTH = 1080
+    private const val MAX_PORTRAIT_HEIGHT = 1920
 
     private var eglBase: EglBase? = null
     private var factory: PeerConnectionFactory? = null
@@ -91,6 +100,50 @@ object WebRtcManager {
         }
     }
 
+    /**
+     * 根据屏幕方向限制采集尺寸，同时保留原始宽高比例。
+     * 不强制拉伸画面。
+     */
+    private fun calculateCaptureSize(
+        originalWidth: Int,
+        originalHeight: Int
+    ): Pair<Int, Int> {
+
+        val landscape = originalWidth >= originalHeight
+
+        val maxWidth = if (landscape) {
+            MAX_LANDSCAPE_WIDTH
+        } else {
+            MAX_PORTRAIT_WIDTH
+        }
+
+        val maxHeight = if (landscape) {
+            MAX_LANDSCAPE_HEIGHT
+        } else {
+            MAX_PORTRAIT_HEIGHT
+        }
+
+        val scale = min(
+            1.0,
+            min(
+                maxWidth.toDouble() / originalWidth,
+                maxHeight.toDouble() / originalHeight
+            )
+        )
+
+        // 使用偶数尺寸，避免部分视频编码器不兼容奇数宽高
+        var width = floor(originalWidth * scale).toInt()
+        var height = floor(originalHeight * scale).toInt()
+
+        width = (width / 2) * 2
+        height = (height / 2) * 2
+
+        return Pair(
+            width.coerceAtLeast(2),
+            height.coerceAtLeast(2)
+        )
+    }
+
     @Synchronized
     fun startScreenCapture(
         context: Context,
@@ -110,12 +163,20 @@ object WebRtcManager {
                 as WindowManager)
                 .defaultDisplay.getRealMetrics(metrics)
 
-            val width = metrics.widthPixels
-            val height = metrics.heightPixels
+            val originalWidth = metrics.widthPixels
+            val originalHeight = metrics.heightPixels
 
-            require(width > 0 && height > 0) {
+            require(originalWidth > 0 && originalHeight > 0) {
                 "屏幕尺寸无效"
             }
+
+            val captureSize = calculateCaptureSize(
+                originalWidth,
+                originalHeight
+            )
+
+            val width = captureSize.first
+            val height = captureSize.second
 
             val egl = eglBase ?: error("EGL 未初始化")
             val peerFactory = factory ?: error("工厂未初始化")
@@ -267,7 +328,6 @@ object WebRtcManager {
 
             lastError = "WebRTC 连接已创建"
             true
-
         } catch (e: Exception) {
             lastError = "创建连接失败：" + e.message
             false
@@ -440,6 +500,7 @@ object WebRtcManager {
         lineIndex: Int,
         candidate: String
     ): Boolean {
+
         if (candidate.isBlank()) {
             lastError = "ICE Candidate 为空"
             return false
@@ -596,13 +657,11 @@ object WebRtcManager {
                                 packetsLost = packetsLost
                             )
                         )
-
                     } catch (_: Exception) {
                         callback(null)
                     }
                 }
             })
-
         } catch (_: Exception) {
             callback(null)
         }
