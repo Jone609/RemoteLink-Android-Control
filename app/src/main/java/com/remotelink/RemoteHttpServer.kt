@@ -89,6 +89,21 @@ button,input{font:inherit}button{cursor:pointer;-webkit-tap-highlight-color:tran
 .control{min-height:66px;border-radius:17px;background:linear-gradient(145deg,#172d50,#0c1b34);border:1px solid var(--line);color:#c6dcff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px}
 .control:active{background:#174d91;transform:scale(.97)}
 .control-icon{font-size:20px}.control-label{font-size:11px}
+
+/* Rivo 控制端性能面板 */
+.performance-card{padding:16px;border-radius:20px;background:linear-gradient(145deg,rgba(18,37,70,.96),rgba(8,20,40,.98));border:1px solid rgba(75,144,230,.25);box-shadow:0 10px 28px rgba(0,0,0,.15)}
+.performance-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.performance-title{font-size:14px;font-weight:750}
+.performance-state{display:flex;align-items:center;gap:6px;font-size:10px;color:#8ea9cf}
+.performance-state-dot{width:7px;height:7px;border-radius:50%;background:#8196b5}
+.performance-state-dot.active{background:#20e49b;box-shadow:0 0 9px #20e49b}
+.performance-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.metric{min-width:0;padding:12px;border-radius:14px;background:linear-gradient(145deg,rgba(24,48,83,.82),rgba(11,27,51,.9));border:1px solid rgba(103,153,218,.12)}
+.metric-label{font-size:10px;color:#91a9cc;white-space:nowrap}
+.metric-value{font-size:22px;font-weight:800;letter-spacing:-.5px;margin-top:7px;color:#f4f8ff;font-variant-numeric:tabular-nums}
+.metric-unit{font-size:10px;color:#9bb5d8;margin-left:4px;font-weight:500}
+.metric-note{font-size:9px;color:#6f8bb3;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.performance-foot{font-size:10px;color:#6884ac;line-height:1.6;margin-top:12px}
 .footer{text-align:center;color:#506b91;font-size:10px;padding:25px 0 4px;letter-spacing:.6px}
 .hidden{display:none!important}
 @media(min-width:500px){body{padding-left:25px;padding-right:25px}}
@@ -141,6 +156,60 @@ button,input{font:inherit}button{cursor:pointer;-webkit-tap-highlight-color:tran
  <div class="screen-hint">在屏幕画面上点击或滑动，即可远程操作平板</div>
 </section>
 
+<div class="heading"><span>性能监控</span><span class="screen-tag">CONTROL SIDE · LIVE</span></div>
+<section class="section performance-card">
+ <div class="performance-top">
+  <div class="performance-title">实时连接质量</div>
+  <div class="performance-state">
+   <span class="performance-state-dot" id="performanceDot"></span>
+   <span id="performanceState">等待连接</span>
+  </div>
+ </div>
+ <div class="performance-grid">
+  <div class="metric">
+   <div class="metric-label">接收 FPS</div>
+   <div class="metric-value"><span id="metricReceiveFps">--</span><span class="metric-unit">FPS</span></div>
+   <div class="metric-note">视频到达控制端的帧率</div>
+  </div>
+  <div class="metric">
+   <div class="metric-label">解码 FPS</div>
+   <div class="metric-value"><span id="metricDecodeFps">--</span><span class="metric-unit">FPS</span></div>
+   <div class="metric-note">浏览器实际解码帧率</div>
+  </div>
+  <div class="metric">
+   <div class="metric-label">显示 FPS</div>
+   <div class="metric-value"><span id="metricDisplayFps">--</span><span class="metric-unit">FPS</span></div>
+   <div class="metric-note">视频画面显示帧率</div>
+  </div>
+  <div class="metric">
+   <div class="metric-label">丢帧数量</div>
+   <div class="metric-value"><span id="metricDropped">--</span><span class="metric-unit">帧</span></div>
+   <div class="metric-note">浏览器报告的累计丢帧</div>
+  </div>
+  <div class="metric">
+   <div class="metric-label">网络 RTT</div>
+   <div class="metric-value"><span id="metricRtt">--</span><span class="metric-unit">ms</span></div>
+   <div class="metric-note">网络往返时间</div>
+  </div>
+  <div class="metric">
+   <div class="metric-label">网络抖动</div>
+   <div class="metric-value"><span id="metricJitter">--</span><span class="metric-unit">ms</span></div>
+   <div class="metric-note">接收端媒体抖动</div>
+  </div>
+  <div class="metric">
+   <div class="metric-label">接收码率</div>
+   <div class="metric-value"><span id="metricBitrate">--</span><span class="metric-unit">Mbps</span></div>
+   <div class="metric-note">控制端实时接收速度</div>
+  </div>
+  <div class="metric">
+   <div class="metric-label">丢失数据包</div>
+   <div class="metric-value"><span id="metricLost">--</span><span class="metric-unit">个</span></div>
+   <div class="metric-note">接收端报告的累计丢包</div>
+  </div>
+ </div>
+ <div class="performance-foot" id="performanceFoot">连接成功后开始采集控制端数据。统计结果取决于 Safari 和 WebRTC 实际提供的指标。</div>
+</section>
+
 <div class="heading"><span>快捷控制</span></div>
 <section class="control-bar">
  <button class="control" onclick="act('back')"><span class="control-icon">‹</span><span class="control-label">返回</span></button>
@@ -163,6 +232,14 @@ let remoteIceQueue=[];
 let lastIceId=0;
 let polling=false;
 let generation=0;
+
+/* 性能监控状态 */
+let statsTimer=null;
+let statsBusy=false;
+let statsGeneration=0;
+let previousStats=null;
+let previousDisplayFrames=null;
+let previousStatsTime=0;
 
 const video=document.getElementById('view');
 const connectBtn=document.getElementById('connectBtn');
@@ -201,6 +278,297 @@ function clearTimers(){
  if(connectTimer){clearTimeout(connectTimer);connectTimer=null;}
  if(disconnectTimer){clearTimeout(disconnectTimer);disconnectTimer=null;}
 }
+
+/* ---------- 性能监控 ---------- */
+
+function setMetric(id,value){
+ const element=document.getElementById(id);
+ if(element)element.textContent=value;
+}
+
+function resetMetrics(state){
+ stopMetrics();
+
+ setMetric('metricReceiveFps','--');
+ setMetric('metricDecodeFps','--');
+ setMetric('metricDisplayFps','--');
+ setMetric('metricDropped','--');
+ setMetric('metricRtt','--');
+ setMetric('metricJitter','--');
+ setMetric('metricBitrate','--');
+ setMetric('metricLost','--');
+
+ document.getElementById('performanceState').textContent=state||'等待连接';
+ document.getElementById('performanceDot').className='performance-state-dot';
+ document.getElementById('performanceFoot').textContent=
+  '连接成功后开始采集控制端数据。统计结果取决于 Safari 和 WebRTC 实际提供的指标。';
+}
+
+function stopMetrics(){
+ if(statsTimer){
+  clearTimeout(statsTimer);
+  statsTimer=null;
+ }
+ statsGeneration++;
+ statsBusy=false;
+ previousStats=null;
+ previousDisplayFrames=null;
+ previousStatsTime=0;
+}
+
+function startMetrics(id,peer){
+ if(!isCurrent(id,peer))return;
+
+ stopMetrics();
+
+ const currentStatsGeneration=statsGeneration;
+ document.getElementById('performanceState').textContent='正在采集';
+ document.getElementById('performanceDot').className='performance-state-dot active';
+ document.getElementById('performanceFoot').textContent=
+  '正在读取 iPhone 浏览器接收端统计数据，每秒更新一次。';
+
+ collectMetrics(id,peer,currentStatsGeneration);
+}
+
+function findVideoInboundStats(report){
+ let selected=null;
+
+ report.forEach(stat=>{
+  if(stat.type!=='inbound-rtp')return;
+
+  const isVideo=
+   stat.kind==='video'||
+   stat.mediaType==='video';
+
+  if(!isVideo)return;
+
+  if(!selected){
+   selected=stat;
+   return;
+  }
+
+  const selectedBytes=Number(selected.bytesReceived)||0;
+  const currentBytes=Number(stat.bytesReceived)||0;
+
+  if(currentBytes>selectedBytes)selected=stat;
+ });
+
+ return selected;
+}
+
+function findSelectedCandidatePair(report){
+ let selected=null;
+
+ report.forEach(stat=>{
+  if(stat.type==='transport'&&stat.selectedCandidatePairId){
+   const pair=report.get(stat.selectedCandidatePairId);
+   if(pair)selected=pair;
+  }
+ });
+
+ if(selected)return selected;
+
+ report.forEach(stat=>{
+  if(
+   stat.type==='candidate-pair'&&
+   stat.state==='succeeded'&&
+   (stat.selected===true||stat.nominated===true)
+  ){
+   if(!selected)selected=stat;
+   else if(Number(stat.bytesReceived)>Number(selected.bytesReceived)){
+    selected=stat;
+   }
+  }
+ });
+
+ return selected;
+}
+
+function numberOrNull(value){
+ const number=Number(value);
+ return Number.isFinite(number)?number:null;
+}
+
+function displayNumber(value,digits=1){
+ if(value===null||value===undefined||!Number.isFinite(value))return'--';
+ return Number(value).toFixed(digits);
+}
+
+function collectMetrics(id,peer,runId){
+ if(!isCurrent(id,peer)||runId!==statsGeneration)return;
+ if(statsBusy)return;
+
+ statsBusy=true;
+
+ const startedAt=performance.now();
+
+ if(!peer.getStats){
+  statsBusy=false;
+  document.getElementById('performanceState').textContent='浏览器不支持';
+  document.getElementById('performanceFoot').textContent=
+   '当前浏览器没有提供 RTCPeerConnection.getStats()。';
+  return;
+ }
+
+ peer.getStats().then(report=>{
+  if(!isCurrent(id,peer)||runId!==statsGeneration)return;
+
+  const now=performance.now();
+  const elapsed=previousStatsTime>0?
+   (now-previousStatsTime)/1000:0;
+
+  const inbound=findVideoInboundStats(report);
+  const candidatePair=findSelectedCandidatePair(report);
+
+  let receiveFps=null;
+  let decodeFps=null;
+  let bitrate=null;
+
+  if(inbound){
+   const framesReceived=numberOrNull(inbound.framesReceived);
+   const framesDecoded=numberOrNull(inbound.framesDecoded);
+   const bytesReceived=numberOrNull(inbound.bytesReceived);
+
+   if(previousStats&&elapsed>0){
+    if(
+     framesReceived!==null&&
+     previousStats.framesReceived!==null&&
+     framesReceived>=previousStats.framesReceived
+    ){
+     receiveFps=(framesReceived-previousStats.framesReceived)/elapsed;
+    }
+
+    if(
+     framesDecoded!==null&&
+     previousStats.framesDecoded!==null&&
+     framesDecoded>=previousStats.framesDecoded
+    ){
+     decodeFps=(framesDecoded-previousStats.framesDecoded)/elapsed;
+    }
+
+    if(
+     bytesReceived!==null&&
+     previousStats.bytesReceived!==null&&
+     bytesReceived>=previousStats.bytesReceived
+    ){
+     bitrate=(bytesReceived-previousStats.bytesReceived)*8/elapsed/1000000;
+    }
+   }
+
+   if(receiveFps===null){
+    receiveFps=numberOrNull(inbound.framesPerSecond);
+   }
+
+   if(decodeFps===null&&inbound.framesDecoded===undefined){
+    decodeFps=null;
+   }
+
+   const dropped=numberOrNull(inbound.framesDropped);
+   const lost=numberOrNull(inbound.packetsLost);
+   const jitter=numberOrNull(inbound.jitter);
+
+   setMetric('metricReceiveFps',displayNumber(receiveFps));
+   setMetric('metricDecodeFps',displayNumber(decodeFps));
+   setMetric('metricDropped',dropped===null?'--':Math.round(dropped).toLocaleString());
+   setMetric('metricLost',lost===null?'--':Math.round(lost).toLocaleString());
+   setMetric('metricJitter',jitter===null?'--':displayNumber(jitter*1000));
+
+   if(bytesReceived!==null&&previousStats&&elapsed>0){
+    setMetric('metricBitrate',displayNumber(bitrate,2));
+   }else{
+    setMetric('metricBitrate','--');
+   }
+
+   previousStats={
+    framesReceived,
+    framesDecoded,
+    bytesReceived
+   };
+  }else{
+   setMetric('metricReceiveFps','--');
+   setMetric('metricDecodeFps','--');
+   setMetric('metricDropped','--');
+   setMetric('metricLost','--');
+   setMetric('metricJitter','--');
+   setMetric('metricBitrate','--');
+   previousStats=null;
+  }
+
+  /* 优先使用浏览器视频播放质量统计 */
+  let displayFps=null;
+
+  if(typeof video.getVideoPlaybackQuality==='function'){
+   try{
+    const quality=video.getVideoPlaybackQuality();
+    const totalFrames=numberOrNull(quality.totalVideoFrames);
+
+    if(
+     totalFrames!==null&&
+     previousDisplayFrames!==null&&
+     elapsed>0&&
+     totalFrames>=previousDisplayFrames
+    ){
+     displayFps=(totalFrames-previousDisplayFrames)/elapsed;
+    }
+
+    if(totalFrames!==null){
+     previousDisplayFrames=totalFrames;
+    }
+   }catch(error){
+    console.log('读取视频播放质量失败：',error);
+   }
+  }
+
+  setMetric('metricDisplayFps',displayNumber(displayFps));
+
+  let rtt=null;
+
+  if(candidatePair){
+   const seconds=numberOrNull(candidatePair.currentRoundTripTime);
+   if(seconds!==null)rtt=seconds*1000;
+  }
+
+  setMetric('metricRtt',rtt===null?'--':displayNumber(rtt));
+
+  previousStatsTime=now;
+
+  const connectionState=peer.connectionState||'unknown';
+  const iceState=peer.iceConnectionState||'unknown';
+
+  document.getElementById('performanceState').textContent=
+   connectionState==='connected'?'连接正常':connectionState;
+
+  document.getElementById('performanceDot').className=
+   connectionState==='connected'?
+   'performance-state-dot active':
+   'performance-state-dot';
+
+  const duration=(performance.now()-startedAt).toFixed(0);
+
+  document.getElementById('performanceFoot').textContent=
+   'WebRTC：'+connectionState+
+   ' · ICE：'+iceState+
+   ' · 本次统计耗时：'+duration+'ms。部分指标由浏览器决定是否提供。';
+
+ }).catch(error=>{
+  if(isCurrent(id,peer)&&runId===statsGeneration){
+   console.error('Rivo 性能统计失败：',error);
+   document.getElementById('performanceState').textContent='读取失败';
+   document.getElementById('performanceFoot').textContent=
+    '读取 WebRTC 统计数据失败：'+(error.message||'未知错误');
+  }
+ }).finally(()=>{
+  if(!isCurrent(id,peer)||runId!==statsGeneration)return;
+
+  statsBusy=false;
+
+  statsTimer=setTimeout(()=>{
+   collectMetrics(id,peer,runId);
+  },1000);
+ });
+}
+
+/* ---------- 连接与信令 ---------- */
 
 async function postJson(path,data,pinValue,id){
  const response=await fetch(path+'?pin='+encodeURIComponent(pinValue),{
@@ -258,6 +626,7 @@ async function connect(){
     if(peer.connectionState==='connected'){
      enterControlMode();
      msg('实时视频已连接');
+     startMetrics(id,peer);
     }else{
      msg('视频轨道已就绪，等待连接完成…');
     }
@@ -278,14 +647,22 @@ async function connect(){
       if(!isCurrent(id,peer))return;
       enterControlMode();
       msg('实时视频已连接');
-     }).catch(()=>msg('视频已连接，等待浏览器播放授权'));
+      startMetrics(id,peer);
+     }).catch(()=>{
+      msg('视频已连接，等待浏览器播放授权');
+      startMetrics(id,peer);
+     });
     }else{
      msg('信令已连接，等待视频画面…');
     }
    }else if(state==='connecting'){
+    stopMetrics();
     setDeviceState('连接中','正在建立连接');
     msg('正在连接视频…');
    }else if(state==='disconnected'){
+    stopMetrics();
+    document.getElementById('performanceState').textContent='网络中断';
+    document.getElementById('performanceDot').className='performance-state-dot';
     setDeviceState('连接中断','网络暂时中断');
     msg('连接暂时中断，正在等待网络恢复…');
     if(disconnectTimer)clearTimeout(disconnectTimer);
@@ -295,12 +672,14 @@ async function connect(){
      setDeviceState('连接中断','连接中断');
     },10000);
    }else if(state==='failed'){
+    stopMetrics();
     if(connectTimer){clearTimeout(connectTimer);connectTimer=null;}
     if(disconnectTimer){clearTimeout(disconnectTimer);disconnectTimer=null;}
     setDeviceState('连接失败','连接失败');
     msg('连接失败，请检查网络后重新连接');
     exitControlMode();
    }else if(state==='closed'){
+    stopMetrics();
     setDeviceState('待连接','尚未连接');
     msg('连接已关闭');
     exitControlMode();
@@ -434,6 +813,7 @@ async function pollLocalIce(id,peer,pinValue){
 function disconnect(resetButton=true){
  generation++;
  clearTimers();
+ resetMetrics('等待连接');
 
  const oldPeer=pc;
  pc=null;
@@ -573,6 +953,7 @@ async function sendTouch(path,params,id){
 
 window.addEventListener('pagehide',()=>{
  clearTimers();
+ stopMetrics();
  if(pc){try{pc.close();}catch(error){}}
 });
 </script>
