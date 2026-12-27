@@ -1,89 +1,55 @@
 package com.remotelink
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
+import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.security.SecureRandom
-import java.util.Locale
 
 class MainActivity : Activity() {
 
-    private lateinit var info: TextView
-    private lateinit var performanceInfo: TextView
     private lateinit var pin: String
+
+    private lateinit var pinView: TextView
+    private lateinit var addressView: TextView
+    private lateinit var accessibilityView: TextView
+    private lateinit var serviceView: TextView
+    private lateinit var instructionView: TextView
 
     private var server: RemoteHttpServer? = null
 
     private val captureRequest = 4101
 
-    private val performanceHandler = Handler(Looper.getMainLooper())
-
-    private val performanceRunnable = object : Runnable {
-        override fun run() {
-            WebRtcManager.getPerformanceStats { stats ->
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-
-                    performanceInfo.text = if (stats == null) {
-                        "性能监控：等待 WebRTC 连接\n" +
-                        "请先在 iPhone 控制端连接平板。"
-                    } else {
-                        val fps = stats.fps?.let {
-                            String.format(Locale.US, "%.1f FPS", it)
-                        } ?: "暂不可用"
-
-                        val resolution =
-                            if (stats.width != null && stats.height != null) {
-                                "${stats.width} × ${stats.height}"
-                            } else {
-                                "暂不可用"
-                            }
-
-                        val rtt = stats.rttMs?.let {
-                            String.format(Locale.US, "%.1f ms", it)
-                        } ?: "暂不可用"
-
-                        val encoded =
-                            stats.framesEncoded?.toString() ?: "暂不可用"
-
-                        val sent =
-                            stats.framesSent?.toString() ?: "暂不可用"
-
-                        val lost =
-                            stats.packetsLost?.toString() ?: "暂不可用"
-
-                        "实时性能监控\n\n" +
-                        "采集 FPS：$fps\n" +
-                        "视频分辨率：$resolution\n" +
-                        "已编码帧数：$encoded\n" +
-                        "已发送帧数：$sent\n" +
-                        "网络 RTT：$rtt\n" +
-                        "网络丢包数：$lost\n\n" +
-                        "说明：接收端解码丢帧请在 iPhone 控制页面查看。"
-                    }
-                }
-            }
-
-            performanceHandler.postDelayed(this, 1000)
-        }
-    }
-
     companion object {
         private const val SERVER_PORT = 8080
+
+        private const val COLOR_BACKGROUND = 0xFF071329.toInt()
+        private const val COLOR_CARD = 0xFF10213D.toInt()
+        private const val COLOR_CARD_LIGHT = 0xFF152B4D.toInt()
+        private const val COLOR_BLUE = 0xFF0878FF.toInt()
+        private const val COLOR_CYAN = 0xFF16C8FF.toInt()
+        private const val COLOR_TEXT = 0xFFF4F8FF.toInt()
+        private const val COLOR_MUTED = 0xFF91A7C8.toInt()
+        private const val COLOR_GREEN = 0xFF28DFA0.toInt()
 
         private val serverLock = Any()
 
@@ -99,97 +65,470 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.statusBarColor = COLOR_BACKGROUND
+        window.navigationBarColor = COLOR_BACKGROUND
 
         synchronized(serverLock) {
             if (activePin == null) {
                 activePin = createPairingCode()
             }
+
             pin = activePin!!
             server = activeServer
         }
 
-        val layout = LinearLayout(this).apply {
+        buildInterface()
+        render("请先完成设备授权和屏幕共享。")
+    }
+
+    private fun buildInterface() {
+        val scrollView = ScrollView(this).apply {
+            setBackgroundColor(COLOR_BACKGROUND)
+            isFillViewport = true
+        }
+
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(36, 48, 36, 36)
+            setPadding(dp(20), dp(20), dp(20), dp(28))
         }
 
-        info = TextView(this).apply {
-            textSize = 17f
+        scrollView.addView(
+            root,
+            ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT,
+                ScrollView.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        // 品牌区域
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
 
-        performanceInfo = TextView(this).apply {
-            textSize = 16f
-            setPadding(0, 28, 0, 28)
-            text = "实时性能监控\n等待 WebRTC 连接……"
+        val logo = TextView(this).apply {
+            text = "R"
+            textSize = 30f
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = gradient(
+                intArrayOf(COLOR_CYAN, COLOR_BLUE),
+                dp(16)
+            )
         }
 
-        val access = Button(this).apply {
-            text = "开启远程触控授权"
-            setOnClickListener {
+        header.addView(
+            logo,
+            LinearLayout.LayoutParams(dp(54), dp(54))
+        )
+
+        val brandColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(13), 0, 0, 0)
+        }
+
+        brandColumn.addView(
+            text(
+                "Rivo",
+                26f,
+                COLOR_TEXT,
+                true
+            )
+        )
+
+        brandColumn.addView(
+            text(
+                "CONNECT · CONTROL · ANYWHERE",
+                9f,
+                COLOR_MUTED,
+                false
+            ).apply {
+                letterSpacing = 0.08f
+            }
+        )
+
+        header.addView(
+            brandColumn,
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+
+        root.addView(header)
+
+        root.addView(space(25))
+
+        // 设备状态卡片
+        val statusCard = card()
+
+        statusCard.addView(
+            text("设备状态", 17f, COLOR_TEXT, true)
+        )
+
+        statusCard.addView(space(12))
+
+        val deviceRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val deviceIcon = TextView(this).apply {
+            text = "▣"
+            textSize = 25f
+            gravity = Gravity.CENTER
+            setTextColor(COLOR_CYAN)
+            background = rounded(COLOR_CARD_LIGHT, dp(14))
+        }
+
+        deviceRow.addView(
+            deviceIcon,
+            LinearLayout.LayoutParams(dp(50), dp(50))
+        )
+
+        val deviceInfo = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+        }
+
+        deviceInfo.addView(
+            text("Android 受控设备", 15f, COLOR_TEXT, true)
+        )
+
+        deviceInfo.addView(
+            text(
+                "Rivo 远程控制服务",
+                11f,
+                COLOR_MUTED,
+                false
+            )
+        )
+
+        deviceRow.addView(
+            deviceInfo,
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+
+        val onlineLabel = text(
+            "● 设备端",
+            11f,
+            COLOR_GREEN,
+            true
+        )
+
+        deviceRow.addView(onlineLabel)
+
+        statusCard.addView(deviceRow)
+        statusCard.addView(space(15))
+
+        serviceView = text(
+            "服务状态：尚未启动",
+            13f,
+            COLOR_MUTED,
+            false
+        )
+
+        statusCard.addView(serviceView)
+
+        root.addView(statusCard)
+
+        root.addView(space(18))
+
+        // 配对信息卡片
+        val connectionCard = card()
+
+        connectionCard.addView(
+            text("设备连接", 18f, COLOR_TEXT, true)
+        )
+
+        connectionCard.addView(space(7))
+
+        connectionCard.addView(
+            text(
+                "使用 iPhone Safari 输入平板地址，即可进入控制页面。",
+                12f,
+                COLOR_MUTED,
+                false
+            )
+        )
+
+        connectionCard.addView(space(17))
+
+        connectionCard.addView(
+            text("本机配对码", 12f, COLOR_MUTED, false)
+        )
+
+        connectionCard.addView(space(7))
+
+        pinView = text(
+            pin,
+            34f,
+            COLOR_CYAN,
+            true
+        ).apply {
+            gravity = Gravity.CENTER
+            letterSpacing = 0.22f
+            background = rounded(COLOR_BACKGROUND, dp(13))
+            setPadding(dp(10), dp(17), dp(10), dp(17))
+        }
+
+        connectionCard.addView(pinView)
+
+        connectionCard.addView(space(9))
+
+        val copyButton = secondaryButton("复制配对码")
+
+        copyButton.setOnClickListener {
+            copyText("Rivo 配对码", pin)
+            Toast.makeText(
+                this,
+                "配对码已复制",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        connectionCard.addView(copyButton)
+
+        connectionCard.addView(space(18))
+
+        connectionCard.addView(
+            text("平板局域网地址", 12f, COLOR_MUTED, false)
+        )
+
+        connectionCard.addView(space(7))
+
+        addressView = text(
+            "正在获取网络地址…",
+            14f,
+            COLOR_TEXT,
+            true
+        ).apply {
+            background = rounded(COLOR_BACKGROUND, dp(12))
+            setPadding(dp(13), dp(14), dp(13), dp(14))
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        connectionCard.addView(addressView)
+
+        connectionCard.addView(space(9))
+
+        val copyAddressButton = secondaryButton("复制设备地址")
+
+        copyAddressButton.setOnClickListener {
+            val address = localIp()
+
+            if (address == null) {
+                Toast.makeText(
+                    this,
+                    "暂时无法获取网络地址",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                copyText(
+                    "Rivo 设备地址",
+                    "http://$address:$SERVER_PORT"
+                )
+
+                Toast.makeText(
+                    this,
+                    "设备地址已复制",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+        connectionCard.addView(copyAddressButton)
+
+        root.addView(connectionCard)
+
+        root.addView(space(18))
+
+        // 授权状态
+        val authorizationCard = card()
+
+        authorizationCard.addView(
+            text("设备授权", 17f, COLOR_TEXT, true)
+        )
+
+        authorizationCard.addView(space(13))
+
+        accessibilityView = text(
+            "触控授权：检查中",
+            13f,
+            COLOR_MUTED,
+            false
+        )
+
+        authorizationCard.addView(accessibilityView)
+
+        authorizationCard.addView(space(13))
+
+        val accessibilityButton = primaryButton(
+            "开启远程触控授权"
+        )
+
+        accessibilityButton.setOnClickListener {
+            try {
                 startActivity(
                     Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 )
+            } catch (e: Exception) {
+                showError("无法打开无障碍设置：" + e.message)
             }
         }
 
-        val screen = Button(this).apply {
-            text = "开启屏幕共享"
-            setOnClickListener {
-                requestScreenCapture()
-            }
+        authorizationCard.addView(accessibilityButton)
+
+        authorizationCard.addView(space(10))
+
+        val captureButton = secondaryButton(
+            "开启屏幕共享"
+        )
+
+        captureButton.setOnClickListener {
+            requestScreenCapture()
         }
 
-        val start = Button(this).apply {
-            text = "启动局域网服务"
-            setOnClickListener {
-                startServer()
-            }
+        authorizationCard.addView(captureButton)
+
+        root.addView(authorizationCard)
+
+        root.addView(space(18))
+
+        // 服务控制
+        val serviceCard = card()
+
+        serviceCard.addView(
+            text("远程服务", 17f, COLOR_TEXT, true)
+        )
+
+        serviceCard.addView(space(7))
+
+        serviceCard.addView(
+            text(
+                "完成授权和屏幕共享后，启动服务即可等待 iPhone 连接。",
+                12f,
+                COLOR_MUTED,
+                false
+            )
+        )
+
+        serviceCard.addView(space(15))
+
+        val startButton = primaryButton(
+            "启动 Rivo 远程服务"
+        )
+
+        startButton.setOnClickListener {
+            startServer()
         }
 
-        val stop = Button(this).apply {
-            text = "停止服务"
-            setOnClickListener {
-                stopRemoteLink()
-            }
+        serviceCard.addView(startButton)
+
+        serviceCard.addView(space(10))
+
+        val stopButton = secondaryButton(
+            "停止远程服务"
+        )
+
+        stopButton.setOnClickListener {
+            stopRemoteLink()
         }
 
-        layout.addView(info)
-        layout.addView(performanceInfo)
-        layout.addView(access)
-        layout.addView(screen)
-        layout.addView(start)
-        layout.addView(stop)
+        serviceCard.addView(stopButton)
 
-        setContentView(layout)
+        root.addView(serviceCard)
 
-        render("请先授权触控、开启屏幕共享，再启动服务。")
+        root.addView(space(20))
 
-        performanceHandler.post(performanceRunnable)
+        // 使用说明
+        val instructionCard = card()
+
+        instructionCard.addView(
+            text("连接步骤", 16f, COLOR_TEXT, true)
+        )
+
+        instructionCard.addView(space(12))
+
+        instructionView = text(
+            "",
+            12f,
+            COLOR_MUTED,
+            false
+        ).apply {
+            setLineSpacing(dp(6).toFloat(), 1f)
+        }
+
+        instructionCard.addView(instructionView)
+
+        root.addView(instructionCard)
+
+        root.addView(space(20))
+
+        root.addView(
+            text(
+                "RIVO · CONNECT THE WORLD",
+                10f,
+                0xFF627B9F.toInt(),
+                true
+            ).apply {
+                gravity = Gravity.CENTER
+                letterSpacing = 0.12f
+            }
+        )
+
+        setContentView(scrollView)
     }
 
     private fun render(extra: String) {
-        val ip = localIp() ?: "未获取到 Wi-Fi 地址"
+        val ip = localIp()
 
-        val accessibilityStatus =
-            if (isAccessibilityServiceEnabled()) {
-                "已授权"
+        val accessibilityEnabled =
+            isAccessibilityServiceEnabled()
+
+        pinView.text = pin
+
+        addressView.text = if (ip != null) {
+            "http://$ip:$SERVER_PORT"
+        } else {
+            "暂未获取到 Wi-Fi 地址"
+        }
+
+        accessibilityView.text =
+            if (accessibilityEnabled) {
+                "● 触控授权：已开启"
             } else {
-                "未授权"
+                "○ 触控授权：尚未开启"
             }
 
-        info.text =
-            "RemoteLink 1.0 局域网测试版\n\n" +
-            "配对码：$pin\n" +
-            "平板地址：http://$ip:$SERVER_PORT\n\n" +
-            "触控授权：$accessibilityStatus\n\n" +
-            "操作步骤：\n" +
-            "1. iPhone 和平板连接同一个 Wi-Fi\n" +
-            "2. 点击“开启远程触控授权”，启用 RemoteLink\n" +
-            "3. 点击“开启屏幕共享”并允许\n" +
-            "4. 点击“启动局域网服务”\n" +
-            "5. 在 iPhone Safari 输入上方地址\n\n" +
-            "状态：$extra\n\n" +
-            "注意：仅控制你自己的设备；不要分享配对码。"
+        accessibilityView.setTextColor(
+            if (accessibilityEnabled) {
+                COLOR_GREEN
+            } else {
+                0xFFFFC45C.toInt()
+            }
+        )
+
+        val running = activeServer != null
+
+        serviceView.text =
+            if (running) {
+                "● 服务状态：运行中"
+            } else {
+                "○ 服务状态：未启动"
+            }
+
+        serviceView.setTextColor(
+            if (running) COLOR_GREEN else COLOR_MUTED
+        )
+
+        instructionView.text =
+            "01  在平板和 iPhone 上连接同一个 Wi-Fi\n\n" +
+            "02  开启 Rivo 远程触控授权\n\n" +
+            "03  开启屏幕共享，并允许系统授权\n\n" +
+            "04  点击启动 Rivo 远程服务\n\n" +
+            "05  在 iPhone Safari 打开设备地址\n\n" +
+            "06  输入上方配对码，开始远程连接\n\n" +
+            "当前状态：$extra\n\n" +
+            "安全提醒：只连接自己拥有或已获授权的设备。不要随意分享配对码。"
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {
@@ -290,7 +629,7 @@ class MainActivity : Activity() {
             synchronized(serverLock) {
                 if (activeServer != null) {
                     server = activeServer
-                    render("局域网服务已经运行，不需要重复启动")
+                    render("Rivo 局域网服务已经运行")
                     return
                 }
 
@@ -302,8 +641,10 @@ class MainActivity : Activity() {
 
                 try {
                     newServer.start(5000, false)
+
                     activeServer = newServer
                     server = newServer
+
                 } catch (e: Exception) {
                     newServer.stop()
                     throw e
@@ -311,21 +652,21 @@ class MainActivity : Activity() {
             }
 
             val message = if (isAccessibilityServiceEnabled()) {
-                "局域网服务运行中"
+                "Rivo 局域网服务运行中"
             } else {
-                "局域网服务已启动，但触控授权尚未开启"
+                "服务已启动，但远程触控授权尚未开启"
             }
 
             render(message)
 
             Toast.makeText(
                 this,
-                "服务已启动",
+                "Rivo 服务已启动",
                 Toast.LENGTH_SHORT
             ).show()
 
         } catch (e: Exception) {
-            render("局域网服务启动失败：" + e.message)
+            render("Rivo 服务启动失败：" + e.message)
 
             Toast.makeText(
                 this,
@@ -338,11 +679,11 @@ class MainActivity : Activity() {
     private fun stopRemoteLink() {
         stopAllServices()
 
-        render("服务已停止")
+        render("Rivo 服务已停止")
 
         Toast.makeText(
             this,
-            "RemoteLink 服务已停止",
+            "Rivo 服务已停止",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -378,7 +719,7 @@ class MainActivity : Activity() {
 
             val wifiInterfaces = interfaces.filter {
                 it.name.startsWith("wlan", true) ||
-                it.name.contains("wifi", true)
+                    it.name.contains("wifi", true)
             }
 
             val orderedInterfaces =
@@ -391,8 +732,8 @@ class MainActivity : Activity() {
                 }
                 .firstOrNull {
                     it is Inet4Address &&
-                    !it.isLoopbackAddress &&
-                    !it.isLinkLocalAddress
+                        !it.isLoopbackAddress &&
+                        !it.isLinkLocalAddress
                 }
                 ?.hostAddress
 
@@ -401,9 +742,136 @@ class MainActivity : Activity() {
         }
     }
 
-    override fun onDestroy() {
-        performanceHandler.removeCallbacks(performanceRunnable)
+    private fun copyText(label: String, value: String) {
+        val clipboard = getSystemService(
+            Context.CLIPBOARD_SERVICE
+        ) as ClipboardManager
 
+        clipboard.setPrimaryClip(
+            ClipData.newPlainText(label, value)
+        )
+    }
+
+    private fun card(): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(17), dp(17), dp(17), dp(17))
+            background = rounded(COLOR_CARD, dp(19))
+            elevation = dp(3).toFloat()
+        }
+    }
+
+    private fun text(
+        value: String,
+        size: Float,
+        color: Int,
+        bold: Boolean
+    ): TextView {
+        return TextView(this).apply {
+            text = value
+            textSize = size
+            setTextColor(color)
+
+            if (bold) {
+                typeface = Typeface.create(
+                    "sans-serif",
+                    Typeface.BOLD
+                )
+            }
+        }
+    }
+
+    private fun primaryButton(label: String): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 14f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            background = gradient(
+                intArrayOf(COLOR_BLUE, COLOR_CYAN),
+                dp(14)
+            )
+            minHeight = dp(50)
+            stateListAnimator = null
+            setPadding(dp(12), 0, dp(12), 0)
+
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(52)
+            )
+        }
+    }
+
+    private fun secondaryButton(label: String): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 13f
+            isAllCaps = false
+            setTextColor(0xFFC7DFFF.toInt())
+            background = rounded(
+                COLOR_CARD_LIGHT,
+                dp(13)
+            )
+            minHeight = dp(46)
+            stateListAnimator = null
+            setPadding(dp(12), 0, dp(12), 0)
+
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48)
+            )
+        }
+    }
+
+    private fun rounded(
+        color: Int,
+        radius: Int
+    ): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = radius.toFloat()
+            setStroke(
+                dp(1),
+                0xFF29466F.toInt()
+            )
+        }
+    }
+
+    private fun gradient(
+        colors: IntArray,
+        radius: Int
+    ): GradientDrawable {
+        return GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            colors
+        ).apply {
+            cornerRadius = radius.toFloat()
+        }
+    }
+
+    private fun space(height: Int): View {
+        return View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                1,
+                height
+            )
+        }
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
+    }
+
+    private fun showError(message: String) {
+        Toast.makeText(
+            this,
+            message,
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    override fun onDestroy() {
         if (isFinishing) {
             stopAllServices()
         }
