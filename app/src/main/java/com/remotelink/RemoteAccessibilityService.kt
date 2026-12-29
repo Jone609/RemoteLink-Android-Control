@@ -176,26 +176,9 @@ class RemoteAccessibilityService : AccessibilityService() {
             state.stroke == null -> DEFAULT_TAP_DURATION
             else -> 1L
         }
-
-        // Android's gesture dispatcher may reject a zero-length Path. A
-        // stationary DOWN or final UP/CANCEL still needs a non-zero path, so
-        // introduce a sub-pixel nudge and keep the stroke coordinates aligned
-        // with the actual path endpoint.
-        val pathEndX = if (movedFromLast) {
-            targetX
-        } else if (targetX > 0.5f) {
-            targetX - 0.5f
-        } else {
-            targetX + 0.5f
-        }
-        val pathEndY = targetY
         val path = Path().apply {
             moveTo(state.x, state.y)
-            lineTo(pathEndX, pathEndY)
-        }
-        if (!state.ending && !movedFromLast) {
-            state.latestX = pathEndX
-            state.latestY = pathEndY
+            lineTo(targetX, targetY)
         }
 
         val nextStroke = try {
@@ -231,8 +214,8 @@ class RemoteAccessibilityService : AccessibilityService() {
 
         state.inFlight = true
         state.pendingStroke = nextStroke
-        state.pendingX = pathEndX
-        state.pendingY = pathEndY
+        state.pendingX = targetX
+        state.pendingY = targetY
 
         try {
             val accepted = dispatchGesture(
