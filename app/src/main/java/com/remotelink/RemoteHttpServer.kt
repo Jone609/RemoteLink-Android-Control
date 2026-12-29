@@ -89,6 +89,12 @@ button,input{font:inherit}button{cursor:pointer;-webkit-tap-highlight-color:tran
 .screen-title{font-size:14px;font-weight:750}.screen-tag{font-size:11px;color:#8ea9cf}
 .screen-wrap{position:relative;min-height:210px;background:radial-gradient(circle at 50% 45%,rgba(24,100,190,.17),transparent 60%),#030914;display:flex;align-items:center;justify-content:center}
 #view{display:block;width:100%;max-height:62vh;min-height:210px;object-fit:contain;background:#030914;touch-action:none;user-select:none;-webkit-user-select:none}
+.fullscreen-exit{display:none;position:absolute;z-index:5;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));min-height:42px;padding:0 15px;border:1px solid rgba(160,205,255,.35);border-radius:13px;background:rgba(5,16,35,.88);color:#fff;font-weight:700;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.screen-wrap:fullscreen .fullscreen-exit,.screen-wrap.fullscreen-fallback .fullscreen-exit{display:block}
+.screen-wrap:fullscreen{width:100vw;height:100vh;min-height:0;background:#030914}
+.screen-wrap:fullscreen #view{width:100%;height:100%;max-height:100vh;min-height:0}
+.screen-wrap.fullscreen-fallback{position:fixed;inset:0;z-index:99999;width:100vw;height:100dvh;min-height:0;border-radius:0;padding:0;background:#030914}
+.screen-wrap.fullscreen-fallback #view{width:100%;height:100%;max-height:100dvh;min-height:0}
 .empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;pointer-events:none;color:#7794bd;font-size:12px}
 .empty-icon{font-size:35px;opacity:.75}
 .screen-hint{padding:11px 14px;color:#7f98bc;font-size:11px;background:#0b1830;border-top:1px solid var(--line)}
@@ -158,6 +164,7 @@ button,input{font:inherit}button{cursor:pointer;-webkit-tap-highlight-color:tran
  <div class="screen-head"><span class="screen-title">设备画面</span><span class="screen-tag" id="videoState">尚未连接</span></div>
  <div class="screen-wrap">
   <video id="view" autoplay playsinline muted></video>
+  <button type="button" class="fullscreen-exit" id="exitFullscreenBtn" onclick="exitFullscreenMode()">‹　退出全屏</button>
   <div class="empty" id="emptyState"><div class="empty-icon">▣</div><div>连接设备后将在这里显示实时画面</div></div>
  </div>
  <div class="screen-hint">在屏幕画面上点击或滑动，即可远程操作平板</div>
@@ -258,6 +265,8 @@ let displayFrameCount=0;
 let previousPresentedFrameCount=null;
 
 const video=document.getElementById('view');
+const screenWrap=document.querySelector('.screen-wrap');
+const exitFullscreenBtn=document.getElementById('exitFullscreenBtn');
 const connectBtn=document.getElementById('connectBtn');
 
 function isCurrent(id,peer){
@@ -993,17 +1002,40 @@ async function act(name){
 
 async function toggleFullscreen(){
  try{
-  if(document.fullscreenElement){
-   await document.exitFullscreen();
-  }else if(video.requestFullscreen){
-   await video.requestFullscreen();
+  if(document.fullscreenElement||screenWrap.classList.contains('fullscreen-fallback')){
+   await exitFullscreenMode();
+   return;
+  }
+  if(screenWrap.requestFullscreen){
+   await screenWrap.requestFullscreen();
   }else{
-   msg('当前浏览器暂不支持视频全屏');
+   // iOS Safari versions without arbitrary-element fullscreen use a true
+   // fixed-position immersive fallback while keeping the exit control visible.
+   screenWrap.classList.add('fullscreen-fallback');
+   document.body.style.overflow='hidden';
   }
  }catch(error){
-  msg('无法进入全屏');
+  screenWrap.classList.add('fullscreen-fallback');
+  document.body.style.overflow='hidden';
  }
 }
+
+async function exitFullscreenMode(){
+ try{
+  if(document.fullscreenElement&&document.exitFullscreen){
+   await document.exitFullscreen();
+  }
+ }catch(error){}
+ screenWrap.classList.remove('fullscreen-fallback');
+ document.body.style.overflow='';
+}
+
+document.addEventListener('fullscreenchange',()=>{
+ if(!document.fullscreenElement){
+  screenWrap.classList.remove('fullscreen-fallback');
+  document.body.style.overflow='';
+ }
+});
 
 video.addEventListener('contextmenu',event=>event.preventDefault());
 
