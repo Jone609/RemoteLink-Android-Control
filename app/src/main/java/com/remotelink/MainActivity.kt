@@ -494,7 +494,7 @@ class MainActivity : Activity() {
             "05  在 iPhone Safari 打开设备地址\n\n" +
             "06  输入上方配对码，开始远程连接\n\n" +
             "当前状态：$extra\n\n" +
-            "安全提醒：只连接自己拥有或已获授权的设备。不要随意分享配对码。"
+            "安全提醒：只连接自己拥有或已获授权的设备，不要分享配对码。当前版本仅限可信局域网使用，禁止将 TCP 8080 映射到公网；跨网络连接需等待中继服务部署。"
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {
