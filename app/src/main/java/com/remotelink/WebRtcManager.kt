@@ -53,6 +53,14 @@ object WebRtcManager {
     @Volatile
     var onIceGatheringState: ((String) -> Unit)? = null
 
+    @Volatile
+    var onControlMessage: ((String) -> Unit)? = null
+
+    @Volatile
+    var onControlChannelState: ((Boolean) -> Unit)? = null
+
+    private var controlDataChannel: DataChannel? = null
+
     private val candidateLock = Any()
     private val pendingRemoteCandidates = ArrayList<IceCandidate>()
 
@@ -298,6 +306,7 @@ object WebRtcManager {
                 }
 
                 override fun onDataChannel(channel: DataChannel) {
+                    attachControlChannel(channel)
                 }
 
                 override fun onRenegotiationNeeded() {
@@ -310,6 +319,12 @@ object WebRtcManager {
             ) ?: error("创建 PeerConnection 失败")
 
             peerConnection = connection
+
+            val controlChannel = connection.createDataChannel(
+                "rivo-control",
+                DataChannel.Init()
+            ) ?: error("创建实时控制数据通道失败")
+            attachControlChannel(controlChannel)
 
             val sender = connection.addTrack(
                 track,
@@ -334,6 +349,27 @@ object WebRtcManager {
             lastError = "创建连接失败：" + e.message
             false
         }
+    }
+
+    private fun attachControlChannel(channel: DataChannel) {
+        controlDataChannel = channel
+        channel.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) {
+            }
+
+            override fun onStateChange() {
+                val isOpen = channel.state() == DataChannel.State.OPEN
+                onControlChannelState?.invoke(isOpen)
+                if (!isOpen) onControlMessage?.invoke("{\"type\":\"channel_closed\"}")
+            }
+
+            override fun onMessage(buffer: DataChannel.Buffer) {
+                if (buffer.binary) return
+                val bytes = ByteArray(buffer.data.remaining())
+                buffer.data.get(bytes)
+                onControlMessage?.invoke(String(bytes, Charsets.UTF_8))
+            }
+        })
     }
 
     fun createOffer(callback: (String?) -> Unit) {
@@ -695,6 +731,14 @@ object WebRtcManager {
             remoteDescriptionReady = false
             pendingRemoteCandidates.clear()
         }
+
+        try {
+            controlDataChannel?.close()
+            controlDataChannel?.dispose()
+        } catch (_: Exception) {
+        }
+        controlDataChannel = null
+        onControlChannelState?.invoke(false)
 
         try {
             peerConnection?.close()
