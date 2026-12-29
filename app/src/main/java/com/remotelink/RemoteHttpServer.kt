@@ -1532,12 +1532,24 @@ window.addEventListener('pagehide',()=>{
                 .roundToInt().coerceIn(0, screen.first - 1)
             val screenY = (rawY * screen.second / imageHeight)
                 .roundToInt().coerceIn(0, screen.second - 1)
-            val service = RemoteAccessibilityService.instance ?: return
+            val service = RemoteAccessibilityService.instance
+            if (service == null) {
+                if (action == "down" || action == "up") {
+                    Log.e(TAG, "实时触控消息已到达 Android，但无障碍服务实例未绑定：$action")
+                }
+                return
+            }
 
-            when (action) {
+            val accepted = when (action) {
                 "down" -> service.remoteTouchDown(pointerId, screenX.toFloat(), screenY.toFloat())
                 "move" -> service.remoteTouchMove(pointerId, screenX.toFloat(), screenY.toFloat())
                 "up" -> service.remoteTouchUp(pointerId, screenX.toFloat(), screenY.toFloat())
+                else -> return
+            }
+            if (!accepted) {
+                Log.e(TAG, "无障碍服务拒绝实时触控消息：$action，pointerId=$pointerId")
+            } else if (action == "down" || action == "up") {
+                Log.i(TAG, "实时触控消息已交给无障碍服务：$action，pointerId=$pointerId")
             }
         } catch (e: Exception) {
             Log.w(TAG, "忽略无效的实时触控数据", e)
