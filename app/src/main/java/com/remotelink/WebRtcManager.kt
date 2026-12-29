@@ -712,6 +712,14 @@ object WebRtcManager {
         }
     }
 
+    fun isControlChannelOpen(): Boolean {
+        return try {
+            controlDataChannel?.state() == DataChannel.State.OPEN
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun getVideoTrack(): VideoTrack? {
         return videoTrack
     }
