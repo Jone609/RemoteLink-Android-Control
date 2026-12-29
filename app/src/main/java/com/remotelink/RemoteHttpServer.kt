@@ -1196,6 +1196,13 @@ window.addEventListener('pagehide',()=>{
         localIceCandidates.clear()
         iceSequence.set(0)
 
+        WebRtcManager.onControlMessage = { message ->
+            handleControlMessage(message)
+        }
+        WebRtcManager.onControlChannelState = { isOpen ->
+            if (!isOpen) RemoteAccessibilityService.instance?.cancelRemoteTouch()
+        }
+
         WebRtcManager.onIceCandidate = { candidate ->
             val entry = LocalIce(
                 id = iceSequence.incrementAndGet(),
@@ -1410,6 +1417,48 @@ window.addEventListener('pagehide',()=>{
             frameBytes.size.toLong()
         ).apply {
             addHeader("Cache-Control", "no-store")
+        }
+    }
+
+    private fun handleControlMessage(message: String) {
+        if (message.length > 1024) return
+
+        try {
+            val json = JSONObject(message)
+            val action = json.optString("type", "")
+            if (action == "cancel" || action == "channel_closed") {
+                RemoteAccessibilityService.instance?.cancelRemoteTouch()
+                return
+            }
+
+            val pointerId = json.optInt("pointerId", -1)
+            val imageWidth = json.optInt("iw", 0)
+            val imageHeight = json.optInt("ih", 0)
+            val rawX = json.optDouble("x", Double.NaN).toFloat()
+            val rawY = json.optDouble("y", Double.NaN).toFloat()
+
+            if (pointerId !in 0..65535 ||
+                imageWidth !in 1..8192 ||
+                imageHeight !in 1..8192 ||
+                !rawX.isFinite() || !rawY.isFinite() ||
+                rawX < 0f || rawY < 0f ||
+                rawX >= imageWidth || rawY >= imageHeight
+            ) return
+
+            val screen = getScreenSize()
+            val screenX = (rawX * screen.first / imageWidth)
+                .roundToInt().coerceIn(0, screen.first - 1)
+            val screenY = (rawY * screen.second / imageHeight)
+                .roundToInt().coerceIn(0, screen.second - 1)
+            val service = RemoteAccessibilityService.instance ?: return
+
+            when (action) {
+                "down" -> service.remoteTouchDown(pointerId, screenX.toFloat(), screenY.toFloat())
+                "move" -> service.remoteTouchMove(pointerId, screenX.toFloat(), screenY.toFloat())
+                "up" -> service.remoteTouchUp(pointerId, screenX.toFloat(), screenY.toFloat())
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "忽略无效的实时触控数据", e)
         }
     }
 
