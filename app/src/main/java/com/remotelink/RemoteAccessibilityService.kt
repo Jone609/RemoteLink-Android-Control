@@ -223,6 +223,7 @@ class RemoteAccessibilityService : AccessibilityService() {
                 object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription) {
                         if (remoteStroke !== state) return
+                        Log.d(TAG, "远程触控片段已被 Android 完成：pointerId=${state.pointerId}，ending=${state.ending}")
                         state.stroke = state.pendingStroke
                         state.pendingStroke = null
                         state.x = state.pendingX
