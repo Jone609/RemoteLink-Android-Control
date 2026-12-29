@@ -218,9 +218,12 @@ class RemoteAccessibilityService : AccessibilityService() {
                         state.y = state.pendingY
                         state.inFlight = false
 
-                        if (state.ending) {
+                        if (state.ending && state.stroke?.willContinue() != true) {
                             remoteStroke = null
                         } else {
+                            // If UP/CANCEL arrived while a segment was executing,
+                            // this segment still has willContinue=true. Dispatch one
+                            // final continuation with willContinue=false to release it.
                             pumpRemoteStroke(state)
                         }
                     }
