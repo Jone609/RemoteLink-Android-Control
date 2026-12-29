@@ -88,7 +88,12 @@ class RemoteAccessibilityService : AccessibilityService() {
         if (!serviceReady || !isValidCoordinate(x, y)) return false
         mainHandler.post {
             if (!serviceReady) return@post
-            remoteStroke?.let { finishRemoteStroke(it, cancel = true) }
+            remoteStroke?.let {
+                finishRemoteStroke(it, cancel = true)
+                // Do not replace an in-flight stroke before its final UP segment
+                // has been dispatched; doing so could leave the system pointer down.
+                if (remoteStroke != null) return@post
+            }
             val state = RemoteStroke(pointerId, x, y, x, y, x, y)
             val timeout = Runnable {
                 if (remoteStroke === state) finishRemoteStroke(state, cancel = true)
@@ -522,6 +527,9 @@ class RemoteAccessibilityService : AccessibilityService() {
 
         activeTimeout = null
         activeGestureId = null
+
+        remoteStroke?.timeout?.let { mainHandler.removeCallbacks(it) }
+        remoteStroke = null
     }
 
     override fun onUnbind(
