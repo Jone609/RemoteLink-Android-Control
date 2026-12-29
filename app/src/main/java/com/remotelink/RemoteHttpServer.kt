@@ -1170,6 +1170,9 @@ window.addEventListener('pagehide',()=>{
                 ).apply {
                     addHeader("Cache-Control", "no-store, no-cache, must-revalidate")
                     addHeader("Pragma", "no-cache")
+                    addHeader("X-Content-Type-Options", "nosniff")
+                    addHeader("X-Frame-Options", "DENY")
+                    addHeader("Referrer-Policy", "no-referrer")
                 }
             }
 
@@ -1752,6 +1755,9 @@ window.addEventListener('pagehide',()=>{
             message
         ).apply {
             addHeader("Cache-Control", "no-store")
+            addHeader("X-Content-Type-Options", "nosniff")
+            addHeader("X-Frame-Options", "DENY")
+            addHeader("Referrer-Policy", "no-referrer")
         }
     }
 
@@ -1766,6 +1772,9 @@ window.addEventListener('pagehide',()=>{
         ).apply {
             addHeader("Cache-Control", "no-store")
             addHeader("Pragma", "no-cache")
+            addHeader("X-Content-Type-Options", "nosniff")
+            addHeader("X-Frame-Options", "DENY")
+            addHeader("Referrer-Policy", "no-referrer")
         }
     }
 }
