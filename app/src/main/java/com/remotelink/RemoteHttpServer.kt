@@ -93,8 +93,9 @@ button,input{font:inherit}button{cursor:pointer;-webkit-tap-highlight-color:tran
 .screen-wrap:fullscreen .fullscreen-exit,.screen-wrap.fullscreen-fallback .fullscreen-exit{display:block}
 .screen-wrap:fullscreen{width:100vw;height:100vh;min-height:0;background:#030914}
 .screen-wrap:fullscreen #view{width:100%;height:100%;max-height:100vh;min-height:0}
-.screen-wrap.fullscreen-fallback{position:fixed;inset:0;z-index:99999;width:100vw;height:100dvh;min-height:0;border-radius:0;padding:0;background:#030914}
-.screen-wrap.fullscreen-fallback #view{width:100%;height:100%;max-height:100dvh;min-height:0}
+.screen-wrap.fullscreen-fallback{position:fixed;inset:0;z-index:2147483647;width:100vw;height:100vh;height:100dvh;min-height:0;margin:0;border-radius:0;padding:0;background:#030914}
+.screen-wrap.fullscreen-fallback #view{width:100%;height:100%;max-height:none;min-height:0;object-fit:contain}
+html.rivo-fullscreen,body.rivo-fullscreen{width:100%;height:100%;overflow:hidden!important;overscroll-behavior:none}
 .empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;pointer-events:none;color:#7794bd;font-size:12px}
 .empty-icon{font-size:35px;opacity:.75}
 .screen-hint{padding:11px 14px;color:#7f98bc;font-size:11px;background:#0b1830;border-top:1px solid var(--line)}
@@ -1000,23 +1001,38 @@ async function act(name){
  }
 }
 
+const isIOSBrowser=
+ /iPad|iPhone|iPod/.test(navigator.userAgent)||
+ (navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+
+function enterFallbackFullscreen(){
+ screenWrap.classList.add('fullscreen-fallback');
+ document.documentElement.classList.add('rivo-fullscreen');
+ document.body.classList.add('rivo-fullscreen');
+ document.body.style.overflow='hidden';
+}
+
 async function toggleFullscreen(){
+ if(document.fullscreenElement||screenWrap.classList.contains('fullscreen-fallback')){
+  await exitFullscreenMode();
+  return;
+ }
+
+ // iOS browsers share WebKit behavior. Use the fixed viewport mode directly
+ // instead of relying on partial arbitrary-element Fullscreen API support.
+ if(
+  isIOSBrowser||
+  !document.fullscreenEnabled||
+  typeof screenWrap.requestFullscreen!=='function'
+ ){
+  enterFallbackFullscreen();
+  return;
+ }
+
  try{
-  if(document.fullscreenElement||screenWrap.classList.contains('fullscreen-fallback')){
-   await exitFullscreenMode();
-   return;
-  }
-  if(screenWrap.requestFullscreen){
-   await screenWrap.requestFullscreen();
-  }else{
-   // iOS Safari versions without arbitrary-element fullscreen use a true
-   // fixed-position immersive fallback while keeping the exit control visible.
-   screenWrap.classList.add('fullscreen-fallback');
-   document.body.style.overflow='hidden';
-  }
+  await screenWrap.requestFullscreen();
  }catch(error){
-  screenWrap.classList.add('fullscreen-fallback');
-  document.body.style.overflow='hidden';
+  enterFallbackFullscreen();
  }
 }
 
@@ -1027,12 +1043,16 @@ async function exitFullscreenMode(){
   }
  }catch(error){}
  screenWrap.classList.remove('fullscreen-fallback');
+ document.documentElement.classList.remove('rivo-fullscreen');
+ document.body.classList.remove('rivo-fullscreen');
  document.body.style.overflow='';
 }
 
 document.addEventListener('fullscreenchange',()=>{
  if(!document.fullscreenElement){
   screenWrap.classList.remove('fullscreen-fallback');
+  document.documentElement.classList.remove('rivo-fullscreen');
+  document.body.classList.remove('rivo-fullscreen');
   document.body.style.overflow='';
  }
 });
