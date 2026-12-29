@@ -47,11 +47,20 @@ jobs:
             'app/src/main/java/com/remotelink/RemoteHttpServer.kt',
             'utf8'
           );
-          const page = source.match(/private val PAGE = """([\\s\\S]*?)"""/);
-          if (!page) throw new Error('Cannot locate embedded Rivo control page');
-          const script = page[1].match(/<script>([\\s\\S]*?)<\\/script>/);
-          if (!script) throw new Error('Cannot locate embedded Rivo control script');
-          new vm.Script(script[1], { filename: 'rivo-control.js' });
+          const marker = 'private val PAGE = """';
+          const markerIndex = source.indexOf(marker);
+          if (markerIndex < 0) throw new Error('Cannot locate embedded Rivo control page');
+          const pageStart = markerIndex + marker.length;
+          const pageEnd = source.indexOf('"""', pageStart);
+          if (pageEnd < 0) throw new Error('Cannot locate end of embedded Rivo control page');
+          const page = source.slice(pageStart, pageEnd);
+          const scriptStart = page.indexOf('<script>');
+          const scriptEnd = page.indexOf('</script>', scriptStart);
+          if (scriptStart < 0 || scriptEnd < 0) {
+            throw new Error('Cannot locate embedded Rivo control script');
+          }
+          const script = page.slice(scriptStart + 8, scriptEnd);
+          new vm.Script(script, { filename: 'rivo-control.js' });
           console.log('Embedded Rivo control JavaScript syntax is valid.');
           NODE
 
