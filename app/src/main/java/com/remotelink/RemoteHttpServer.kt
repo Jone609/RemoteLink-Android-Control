@@ -1071,7 +1071,7 @@ video.addEventListener('pointerdown',event=>{
   if(down===stateForTimer&&stateForTimer.generation===generation){
    beginRealtimeTouch(stateForTimer);
   }
- },280);
+ },500);
  const stateForTimer=down;
 },{passive:false});
 
