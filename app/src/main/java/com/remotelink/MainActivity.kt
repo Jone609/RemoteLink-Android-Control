@@ -43,6 +43,9 @@ class MainActivity : Activity() {
     private val captureRequest = 4101
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingLaunch = false
+    private var waitingForAccessibilitySettings = false
+    private var accessibilityWaitActive = false
+    private var captureWaitActive = false
 
     companion object {
         private const val SERVER_PORT = 8080
@@ -96,7 +99,8 @@ class MainActivity : Activity() {
                     "授权设置已刷新，等待无障碍服务连接"
                 }
             )
-            if (pendingLaunch && isAccessibilityServiceEnabled()) {
+            if (pendingLaunch && waitingForAccessibilitySettings && isAccessibilityServiceEnabled()) {
+                waitingForAccessibilitySettings = false
                 waitForAccessibilityService()
             }
         }
@@ -566,11 +570,13 @@ class MainActivity : Activity() {
     private fun startRemoteControl() {
         pendingLaunch = true
         if (!isAccessibilityServiceEnabled()) {
+            waitingForAccessibilitySettings = true
             render("请在系统无障碍设置中开启 Rivo 远程触控权限，返回后会自动继续。")
             try {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             } catch (e: Exception) {
                 pendingLaunch = false
+                waitingForAccessibilitySettings = false
                 showError("无法打开无障碍设置：" + e.message)
             }
             return
@@ -591,7 +597,12 @@ class MainActivity : Activity() {
 
     private fun waitForAccessibilityService(attempt: Int = 0) {
         if (!pendingLaunch) return
+        if (attempt == 0) {
+            if (accessibilityWaitActive) return
+            accessibilityWaitActive = true
+        }
         if (RemoteAccessibilityService.instance != null) {
+            accessibilityWaitActive = false
             if (ScreenCaptureService.isCapturing) {
                 startServer()
                 pendingLaunch = false
@@ -601,6 +612,7 @@ class MainActivity : Activity() {
             return
         }
         if (attempt >= 40) {
+            accessibilityWaitActive = false
             pendingLaunch = false
             render("无障碍服务尚未连接。请确认系统设置中 Rivo 已开启，再点一次启动。")
             return
@@ -610,13 +622,19 @@ class MainActivity : Activity() {
 
     private fun waitForScreenCapture(attempt: Int = 0) {
         if (!pendingLaunch) return
+        if (attempt == 0) {
+            if (captureWaitActive) return
+            captureWaitActive = true
+        }
         if (ScreenCaptureService.isCapturing) {
+            captureWaitActive = false
             render("屏幕采集已启动，正在启动 Rivo 局域网服务…")
             startServer()
             pendingLaunch = false
             return
         }
         if (attempt >= 40) {
+            captureWaitActive = false
             pendingLaunch = false
             render("屏幕采集未能启动。请检查系统屏幕共享授权后重试。")
             return
@@ -678,6 +696,9 @@ class MainActivity : Activity() {
 
     private fun stopRemoteLink() {
         pendingLaunch = false
+        waitingForAccessibilitySettings = false
+        accessibilityWaitActive = false
+        captureWaitActive = false
         mainHandler.removeCallbacksAndMessages(null)
         stopAllServices()
 
