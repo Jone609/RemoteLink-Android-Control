@@ -24,6 +24,10 @@ class ScreenCaptureService : Service() {
         private const val TAG = "RivoScreenCapture"
         private const val CHANNEL_ID = "rivo_capture"
         private const val NOTIFICATION_ID = 1001
+
+        @Volatile
+        var isCapturing: Boolean = false
+            private set
     }
 
     private var captureStarted = false
@@ -93,6 +97,7 @@ class ScreenCaptureService : Service() {
 
             if (started) {
                 captureStarted = true
+                isCapturing = true
 
                 Log.i(TAG, "Rivo 屏幕采集启动成功")
 
@@ -195,6 +200,7 @@ class ScreenCaptureService : Service() {
         }
 
         captureStarted = false
+        isCapturing = false
 
         if (foregroundStarted) {
             try {
