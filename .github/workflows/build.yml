@@ -37,6 +37,24 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.2.1"
+
+      - name: Validate embedded remote-control JavaScript
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const vm = require('node:vm');
+          const source = fs.readFileSync(
+            'app/src/main/java/com/remotelink/RemoteHttpServer.kt',
+            'utf8'
+          );
+          const page = source.match(/private val PAGE = """([\\s\\S]*?)"""/);
+          if (!page) throw new Error('Cannot locate embedded Rivo control page');
+          const script = page[1].match(/<script>([\\s\\S]*?)<\\/script>/);
+          if (!script) throw new Error('Cannot locate embedded Rivo control script');
+          new vm.Script(script[1], { filename: 'rivo-control.js' });
+          console.log('Embedded Rivo control JavaScript syntax is valid.');
+          NODE
+
       - name: Run unit tests and build APK
         run: gradle testDebugUnitTest assembleDebug
 
