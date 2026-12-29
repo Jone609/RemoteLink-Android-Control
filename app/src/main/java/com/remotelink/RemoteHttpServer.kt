@@ -1159,10 +1159,16 @@ async function sendTouch(path,params,id){
   const response=await fetch(path+'?'+query.toString(),{headers:{'X-Rivo-Pairing-Code':code},cache:'no-store'});
   if(!response.ok){
    const result=await response.text();
-   if(id===generation)console.error('触控请求失败：',result);
+   if(id===generation){
+    console.error('触控请求失败：',result);
+    msg('触控失败：'+(result||'平板拒绝了操作'));
+   }
   }
  }catch(error){
-  if(id===generation)console.error('触控发送失败：',error);
+  if(id===generation){
+   console.error('触控发送失败：',error);
+   msg('触控发送失败，请检查连接后重试');
+  }
  }
 }
 
@@ -1507,6 +1513,8 @@ window.addEventListener('pagehide',()=>{
                 .put("server", "Rivo")
                 .put("webRtcInitialized", WebRtcManager.isInitialized())
                 .put("webRtcStatus", WebRtcManager.status())
+                .put("accessibilityServiceBound", RemoteAccessibilityService.instance != null)
+                .put("controlChannelOpen", WebRtcManager.isControlChannelOpen())
                 .put("iceCandidateCount", localIceCandidates.size)
         )
     }
