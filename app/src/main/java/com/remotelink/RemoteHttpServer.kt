@@ -1008,7 +1008,7 @@ video.addEventListener('contextmenu',event=>event.preventDefault());
 function sendControlEvent(type,state,clientX,clientY){
  const channel=touchChannel;
  if(!channel||channel.readyState!=='open')return false;
- if(type==='move'&&channel.bufferedAmount>65536)return false;
+ if(type==='move'&&channel.bufferedAmount>2048)return false;
  const point=mapPoint(clientX,clientY,state);
  const payload={
   type:type,
