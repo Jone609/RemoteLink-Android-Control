@@ -1,4 +1,5 @@
 name: Build RemoteLink APK
+# Hardened Rivo build pipeline
 
 on:
   workflow_dispatch:
