@@ -5,6 +5,10 @@ on:
   push:
     paths:
       - "app/**"
+      - "**/*.kt"
+      - "**/*.xml"
+      - "**/*.properties"
+      - "**/*.gradle"
       - "*.gradle"
       - "gradle.properties"
       - ".github/workflows/build.yml"
@@ -15,6 +19,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout source
@@ -30,11 +35,16 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.2.1"
-      - name: Build APK
-        run: gradle assembleDebug
+      - name: Run unit tests and build APK
+        run: gradle testDebugUnitTest assembleDebug
+
+      - name: Generate APK checksum
+        run: sha256sum app/build/outputs/apk/debug/*.apk > app/build/outputs/apk/debug/SHA256SUMS.txt
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: RemoteLink-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/debug/SHA256SUMS.txt
