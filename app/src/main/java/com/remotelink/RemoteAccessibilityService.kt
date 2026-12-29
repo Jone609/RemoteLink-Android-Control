@@ -584,6 +584,7 @@ class RemoteAccessibilityService : AccessibilityService() {
 
         remoteStroke?.timeout?.let { mainHandler.removeCallbacks(it) }
         remoteStroke = null
+        pendingRemoteStrokes.clear()
     }
 
     override fun onUnbind(
