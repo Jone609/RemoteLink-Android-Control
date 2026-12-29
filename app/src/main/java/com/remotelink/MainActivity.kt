@@ -82,6 +82,19 @@ class MainActivity : Activity() {
         render("请先完成设备授权和屏幕共享。")
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::pinView.isInitialized) {
+            render(
+                if (RemoteAccessibilityService.instance != null) {
+                    "无障碍服务已实际连接"
+                } else {
+                    "授权设置已刷新，等待无障碍服务连接"
+                }
+            )
+        }
+    }
+
     private fun buildInterface() {
         val scrollView = ScrollView(this).apply {
             setBackgroundColor(COLOR_BACKGROUND)
@@ -449,6 +462,7 @@ class MainActivity : Activity() {
     private fun render(extra: String) {
         val ip = localIp()
         val accessibilityEnabled = isAccessibilityServiceEnabled()
+        val accessibilityBound = RemoteAccessibilityService.instance != null
 
         pinView.text = pin
 
@@ -459,10 +473,10 @@ class MainActivity : Activity() {
         }
 
         accessibilityView.text =
-            if (accessibilityEnabled) {
-                "● 触控授权：已开启"
-            } else {
-                "○ 触控授权：尚未开启"
+            when {
+                !accessibilityEnabled -> "○ 触控授权：尚未开启"
+                accessibilityBound -> "● 触控授权：已开启 · 服务已连接"
+                else -> "● 触控授权：已开启 · 服务尚未连接"
             }
 
         accessibilityView.setTextColor(
