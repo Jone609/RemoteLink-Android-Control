@@ -209,8 +209,8 @@ class RemoteAccessibilityService : AccessibilityService() {
         if (!movedFromLast && !state.ending && state.stroke != null) return
 
         val duration = when {
-            movedFromLast -> REMOTE_SEGMENT_DURATION
             state.stroke == null -> REMOTE_DOWN_DURATION
+            movedFromLast -> REMOTE_SEGMENT_DURATION
             else -> 1L
         }
         val path = Path().apply {
