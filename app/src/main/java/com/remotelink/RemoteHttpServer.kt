@@ -1064,15 +1064,7 @@ video.addEventListener('pointerdown',event=>{
   realtimeStarted:false
  };
  try{video.setPointerCapture(event.pointerId);}catch(error){}
- // Delay remote DOWN so ordinary taps/swipes use the proven HTTP gesture
- // endpoints. Start a streamed pointer only for a real drag or long press.
- longPressTimer=setTimeout(()=>{
-  longPressTimer=null;
-  if(down===stateForTimer&&stateForTimer.generation===generation){
-   beginRealtimeTouch(stateForTimer);
-  }
- },500);
- const stateForTimer=down;
+
 },{passive:false});
 
 video.addEventListener('pointermove',event=>{
