@@ -21,6 +21,7 @@ class RemoteAccessibilityService : AccessibilityService() {
         private const val MIN_SWIPE_DURATION = 100L
         private const val MAX_SWIPE_DURATION = 1500L
         private const val GESTURE_TIMEOUT = 5000L
+        private const val MAX_PENDING_GESTURES = 64
     }
 
     private data class PendingGesture(
@@ -37,6 +38,7 @@ class RemoteAccessibilityService : AccessibilityService() {
     // 以下状态只在主线程中操作
     private var activeGestureId: Long? = null
     private var activeTimeout: Runnable? = null
+    @Volatile
     private var serviceReady = false
 
     override fun onServiceConnected() {
@@ -176,6 +178,14 @@ class RemoteAccessibilityService : AccessibilityService() {
 
         synchronized(gestureLock) {
             if (!serviceReady) {
+                return false
+            }
+
+            if (gestureQueue.size >= MAX_PENDING_GESTURES) {
+                Log.w(
+                    TAG,
+                    "手势队列已满，拒绝新指令：$action，容量=$MAX_PENDING_GESTURES"
+                )
                 return false
             }
 
