@@ -15,6 +15,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ConcurrentHashMap
+import java.security.MessageDigest
 import kotlin.math.roundToInt
 
 class RemoteHttpServer(
@@ -28,6 +30,11 @@ class RemoteHttpServer(
         private const val DEFAULT_SWIPE_DURATION = 350L
         private const val MIN_SWIPE_DURATION = 100L
         private const val MAX_SWIPE_DURATION = 5000L
+        private const val MAX_LOCAL_ICE_CANDIDATES = 256
+        private const val MAX_REQUEST_BODY_BYTES = 64 * 1024
+        private const val AUTH_WINDOW_MS = 60_000L
+        private const val AUTH_BLOCK_MS = 60_000L
+        private const val MAX_AUTH_FAILURES = 5
 
         private val PAGE = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -669,9 +676,9 @@ function collectMetrics(id,peer,runId){
 /* ---------- 连接与信令 ---------- */
 
 async function postJson(path,data,pinValue,id){
- const response=await fetch(path+'?pin='+encodeURIComponent(pinValue),{
+ const response=await fetch(path,{
   method:'POST',
-  headers:{'Content-Type':'application/json'},
+  headers:{'Content-Type':'application/json','X-Rivo-Pairing-Code':pinValue},
   body:JSON.stringify(data),
   cache:'no-store'
  });
@@ -816,7 +823,7 @@ async function connect(){
    }
   },30000);
 
-  const offerResponse=await fetch('/offer?pin='+encodeURIComponent(pinValue),{cache:'no-store'});
+  const offerResponse=await fetch('/offer',{headers:{'X-Rivo-Pairing-Code':pinValue},cache:'no-store'});
   const offer=await offerResponse.json();
   if(id!==generation)throw new Error('连接已取消');
   if(!offerResponse.ok)throw new Error(offer.error||'平板创建 Offer 失败');
@@ -877,8 +884,8 @@ async function pollLocalIce(id,peer,pinValue){
  polling=true;
  try{
   const response=await fetch(
-   '/local-ice?pin='+encodeURIComponent(pinValue)+'&since='+lastIceId,
-   {cache:'no-store'}
+   '/local-ice?since='+lastIceId,
+   {headers:{'X-Rivo-Pairing-Code':pinValue},cache:'no-store'}
   );
   if(!isCurrent(id,peer))return;
   if(response.ok){
@@ -952,7 +959,7 @@ async function act(name){
   return;
  }
  try{
-  const response=await fetch('/'+name+'?pin='+encodeURIComponent(pinValue),{cache:'no-store'});
+  const response=await fetch('/'+name,{headers:{'X-Rivo-Pairing-Code':pinValue},cache:'no-store'});
   const result=await response.text();
   if(id!==generation)return;
   if(!response.ok)throw new Error(result||'操作失败');
@@ -1037,9 +1044,9 @@ function mapPoint(x,y,state){
 
 async function sendTouch(path,params,id){
  if(id!==generation||!code||!pc||pc.connectionState!=='connected')return;
- const query=new URLSearchParams({pin:code,...params});
+ const query=new URLSearchParams(params);
  try{
-  const response=await fetch(path+'?'+query.toString(),{cache:'no-store'});
+  const response=await fetch(path+'?'+query.toString(),{headers:{'X-Rivo-Pairing-Code':code},cache:'no-store'});
   if(!response.ok){
    const result=await response.text();
    if(id===generation)console.error('触控请求失败：',result);
@@ -1069,6 +1076,9 @@ window.addEventListener('pagehide',()=>{
     private val localIceCandidates = CopyOnWriteArrayList<LocalIce>()
     private val iceSequence = AtomicInteger(0)
 
+    private data class AuthAttempt(var windowStartedAt: Long, var failures: Int, var blockedUntil: Long)
+    private val authAttempts = ConcurrentHashMap<String, AuthAttempt>()
+
     override fun serve(session: IHTTPSession): Response {
         return try {
             val requestPath = session.uri
@@ -1084,12 +1094,18 @@ window.addEventListener('pagehide',()=>{
                 }
             }
 
-            val suppliedCode = getParameter(session, "pin")
+            if (session.method == Method.POST) {
+                val bodySize = session.headers["content-length"]?.toLongOrNull()
+                    ?: return textResponse(Response.Status.BAD_REQUEST, "缺少请求长度")
+                if (bodySize < 0L || bodySize > MAX_REQUEST_BODY_BYTES) {
+                    return textResponse(Response.Status.BAD_REQUEST, "请求体超过允许大小")
+                }
+            }
 
-            if (suppliedCode != pairingCode) {
+            if (!isAuthorized(session)) {
                 return textResponse(
                     Response.Status.FORBIDDEN,
-                    "配对码错误"
+                    "配对码错误或尝试次数过多，请稍后重试"
                 )
             }
 
@@ -1122,6 +1138,40 @@ window.addEventListener('pagehide',()=>{
         }
     }
 
+    private fun isAuthorized(session: IHTTPSession): Boolean {
+        val remoteIp = session.remoteIpAddress?.takeIf { it.isNotBlank() } ?: "unknown"
+        val suppliedCode = session.headers["x-rivo-pairing-code"] ?: ""
+        val now = System.currentTimeMillis()
+
+        synchronized(authAttempts) {
+            val attempt = authAttempts[remoteIp]
+            if (attempt != null && attempt.blockedUntil > now) return false
+
+            val active = if (attempt == null ||
+                now - attempt.windowStartedAt > AUTH_WINDOW_MS ||
+                (attempt.blockedUntil != 0L && attempt.blockedUntil <= now)
+            ) {
+                AuthAttempt(now, 0, 0L).also { authAttempts[remoteIp] = it }
+            } else attempt
+
+            val matches = suppliedCode.isNotEmpty() && MessageDigest.isEqual(
+                pairingCode.toByteArray(Charsets.UTF_8),
+                suppliedCode.toByteArray(Charsets.UTF_8)
+            )
+            if (matches) {
+                authAttempts.remove(remoteIp)
+                return true
+            }
+
+            active.failures += 1
+            if (active.failures >= MAX_AUTH_FAILURES) {
+                active.blockedUntil = now + AUTH_BLOCK_MS
+                Log.w(TAG, "配对认证触发临时封锁，来源=$remoteIp")
+            }
+            return false
+        }
+    }
+
     @Synchronized
     private fun handleOfferRequest(): Response {
         if (!WebRtcManager.isInitialized()) {
@@ -1144,8 +1194,12 @@ window.addEventListener('pagehide',()=>{
                 lineIndex = candidate.sdpMLineIndex,
                 candidate = candidate.sdp
             )
-            localIceCandidates.add(entry)
-            Log.d(TAG, "收到本地 ICE：${entry.id}")
+            if (localIceCandidates.size < MAX_LOCAL_ICE_CANDIDATES) {
+                localIceCandidates.add(entry)
+                Log.d(TAG, "收到本地 ICE：${entry.id}")
+            } else {
+                Log.w(TAG, "本地 ICE 候选已达到上限，忽略后续候选")
+            }
         }
 
         if (!WebRtcManager.createConnection()) {
@@ -1283,7 +1337,8 @@ window.addEventListener('pagehide',()=>{
             json.optInt("sdpMLineIndex", 0)
         }
 
-        if (candidate.isBlank()) {
+        if (candidate.isBlank() || candidate.length > 4096 ||
+            (mid != null && mid.length > 128) || lineIndex !in 0..8) {
             return jsonResponse(
                 Response.Status.BAD_REQUEST,
                 JSONObject().put("error", "ICE Candidate 无效")
