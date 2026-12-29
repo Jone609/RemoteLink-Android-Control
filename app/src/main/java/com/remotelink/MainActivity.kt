@@ -625,7 +625,8 @@ class MainActivity : Activity() {
     }
 
     private fun startServer() {
- {
+        try {
+            synchronized(serverLock) {
                 if (activeServer != null) {
                     server = activeServer
                     render("Rivo 局域网服务已经运行")
