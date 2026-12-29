@@ -59,6 +59,9 @@ object WebRtcManager {
     @Volatile
     var onControlChannelState: ((Boolean) -> Unit)? = null
 
+    @Volatile
+    var onScreenCaptureStopped: (() -> Unit)? = null
+
     private var controlDataChannel: DataChannel? = null
 
     private val candidateLock = Any()
@@ -206,6 +209,7 @@ object WebRtcManager {
                 object : MediaProjection.Callback() {
                     override fun onStop() {
                         lastError = "系统停止了屏幕共享"
+                        onScreenCaptureStopped?.invoke()
                     }
                 }
             )
