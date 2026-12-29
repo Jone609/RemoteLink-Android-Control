@@ -15,6 +15,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ConcurrentHashMap
+import java.security.MessageDigest
 import kotlin.math.roundToInt
 
 class RemoteHttpServer(
@@ -28,6 +30,11 @@ class RemoteHttpServer(
         private const val DEFAULT_SWIPE_DURATION = 350L
         private const val MIN_SWIPE_DURATION = 100L
         private const val MAX_SWIPE_DURATION = 5000L
+        private const val MAX_LOCAL_ICE_CANDIDATES = 256
+        private const val MAX_REQUEST_BODY_BYTES = 64 * 1024
+        private const val AUTH_WINDOW_MS = 60_000L
+        private const val AUTH_BLOCK_MS = 60_000L
+        private const val MAX_AUTH_FAILURES = 5
 
         private val PAGE = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -82,6 +89,12 @@ button,input{font:inherit}button{cursor:pointer;-webkit-tap-highlight-color:tran
 .screen-title{font-size:14px;font-weight:750}.screen-tag{font-size:11px;color:#8ea9cf}
 .screen-wrap{position:relative;min-height:210px;background:radial-gradient(circle at 50% 45%,rgba(24,100,190,.17),transparent 60%),#030914;display:flex;align-items:center;justify-content:center}
 #view{display:block;width:100%;max-height:62vh;min-height:210px;object-fit:contain;background:#030914;touch-action:none;user-select:none;-webkit-user-select:none}
+.fullscreen-exit{display:none;position:absolute;z-index:5;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));min-height:42px;padding:0 15px;border:1px solid rgba(160,205,255,.35);border-radius:13px;background:rgba(5,16,35,.88);color:#fff;font-weight:700;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.screen-wrap:fullscreen .fullscreen-exit,.screen-wrap.fullscreen-fallback .fullscreen-exit{display:block}
+.screen-wrap:fullscreen{width:100vw;height:100vh;min-height:0;background:#030914}
+.screen-wrap:fullscreen #view{width:100%;height:100%;max-height:100vh;min-height:0}
+.screen-wrap.fullscreen-fallback{position:fixed;inset:0;z-index:99999;width:100vw;height:100dvh;min-height:0;border-radius:0;padding:0;background:#030914}
+.screen-wrap.fullscreen-fallback #view{width:100%;height:100%;max-height:100dvh;min-height:0}
 .empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;pointer-events:none;color:#7794bd;font-size:12px}
 .empty-icon{font-size:35px;opacity:.75}
 .screen-hint{padding:11px 14px;color:#7f98bc;font-size:11px;background:#0b1830;border-top:1px solid var(--line)}
@@ -151,6 +164,7 @@ button,input{font:inherit}button{cursor:pointer;-webkit-tap-highlight-color:tran
  <div class="screen-head"><span class="screen-title">设备画面</span><span class="screen-tag" id="videoState">尚未连接</span></div>
  <div class="screen-wrap">
   <video id="view" autoplay playsinline muted></video>
+  <button type="button" class="fullscreen-exit" id="exitFullscreenBtn" onclick="exitFullscreenMode()">‹　退出全屏</button>
   <div class="empty" id="emptyState"><div class="empty-icon">▣</div><div>连接设备后将在这里显示实时画面</div></div>
  </div>
  <div class="screen-hint">在屏幕画面上点击或滑动，即可远程操作平板</div>
@@ -227,6 +241,9 @@ let pollTimer=null;
 let connectTimer=null;
 let disconnectTimer=null;
 let down=null;
+let touchChannel=null;
+let touchMoveFrame=0;
+let longPressTimer=null;
 let answerReady=false;
 let remoteIceQueue=[];
 let lastIceId=0;
@@ -248,6 +265,8 @@ let displayFrameCount=0;
 let previousPresentedFrameCount=null;
 
 const video=document.getElementById('view');
+const screenWrap=document.querySelector('.screen-wrap');
+const exitFullscreenBtn=document.getElementById('exitFullscreenBtn');
 const connectBtn=document.getElementById('connectBtn');
 
 function isCurrent(id,peer){
@@ -669,9 +688,9 @@ function collectMetrics(id,peer,runId){
 /* ---------- 连接与信令 ---------- */
 
 async function postJson(path,data,pinValue,id){
- const response=await fetch(path+'?pin='+encodeURIComponent(pinValue),{
+ const response=await fetch(path,{
   method:'POST',
-  headers:{'Content-Type':'application/json'},
+  headers:{'Content-Type':'application/json','X-Rivo-Pairing-Code':pinValue},
   body:JSON.stringify(data),
   cache:'no-store'
  });
@@ -703,6 +722,22 @@ async function connect(){
    iceServers:[{urls:'stun:stun.l.google.com:19302'}]
   });
   pc=peer;
+
+  peer.ondatachannel=event=>{
+   const channel=event.channel;
+   if(channel.label!=='rivo-control'){
+    try{channel.close();}catch(error){}
+    return;
+   }
+   touchChannel=channel;
+   channel.onopen=()=>{
+    if(isCurrent(id,peer))msg('实时触控通道已就绪');
+   };
+   channel.onclose=()=>{
+    if(touchChannel===channel)touchChannel=null;
+   };
+   channel.onerror=error=>console.error('Rivo 实时触控通道异常：',error);
+  };
 
   peer.ontrack=async event=>{
    if(!isCurrent(id,peer))return;
@@ -816,7 +851,7 @@ async function connect(){
    }
   },30000);
 
-  const offerResponse=await fetch('/offer?pin='+encodeURIComponent(pinValue),{cache:'no-store'});
+  const offerResponse=await fetch('/offer',{headers:{'X-Rivo-Pairing-Code':pinValue},cache:'no-store'});
   const offer=await offerResponse.json();
   if(id!==generation)throw new Error('连接已取消');
   if(!offerResponse.ok)throw new Error(offer.error||'平板创建 Offer 失败');
@@ -877,8 +912,8 @@ async function pollLocalIce(id,peer,pinValue){
  polling=true;
  try{
   const response=await fetch(
-   '/local-ice?pin='+encodeURIComponent(pinValue)+'&since='+lastIceId,
-   {cache:'no-store'}
+   '/local-ice?since='+lastIceId,
+   {headers:{'X-Rivo-Pairing-Code':pinValue},cache:'no-store'}
   );
   if(!isCurrent(id,peer))return;
   if(response.ok){
@@ -935,6 +970,9 @@ function disconnect(resetButton=true){
  lastIceId=0;
  polling=false;
  down=null;
+ clearLongPressTimer();
+ touchChannel=null;
+ if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
  code='';
 
  if(resetButton){
@@ -952,7 +990,7 @@ async function act(name){
   return;
  }
  try{
-  const response=await fetch('/'+name+'?pin='+encodeURIComponent(pinValue),{cache:'no-store'});
+  const response=await fetch('/'+name,{headers:{'X-Rivo-Pairing-Code':pinValue},cache:'no-store'});
   const result=await response.text();
   if(id!==generation)return;
   if(!response.ok)throw new Error(result||'操作失败');
@@ -964,61 +1002,169 @@ async function act(name){
 
 async function toggleFullscreen(){
  try{
-  if(document.fullscreenElement){
-   await document.exitFullscreen();
-  }else if(video.requestFullscreen){
-   await video.requestFullscreen();
+  if(document.fullscreenElement||screenWrap.classList.contains('fullscreen-fallback')){
+   await exitFullscreenMode();
+   return;
+  }
+  if(screenWrap.requestFullscreen){
+   await screenWrap.requestFullscreen();
   }else{
-   msg('当前浏览器暂不支持视频全屏');
+   // iOS Safari versions without arbitrary-element fullscreen use a true
+   // fixed-position immersive fallback while keeping the exit control visible.
+   screenWrap.classList.add('fullscreen-fallback');
+   document.body.style.overflow='hidden';
   }
  }catch(error){
-  msg('无法进入全屏');
+  screenWrap.classList.add('fullscreen-fallback');
+  document.body.style.overflow='hidden';
  }
 }
 
+async function exitFullscreenMode(){
+ try{
+  if(document.fullscreenElement&&document.exitFullscreen){
+   await document.exitFullscreen();
+  }
+ }catch(error){}
+ screenWrap.classList.remove('fullscreen-fallback');
+ document.body.style.overflow='';
+}
+
+document.addEventListener('fullscreenchange',()=>{
+ if(!document.fullscreenElement){
+  screenWrap.classList.remove('fullscreen-fallback');
+  document.body.style.overflow='';
+ }
+});
+
 video.addEventListener('contextmenu',event=>event.preventDefault());
+
+function sendControlEvent(type,state,clientX,clientY){
+ const channel=touchChannel;
+ if(!channel||channel.readyState!=='open')return false;
+ if(type==='move'&&channel.bufferedAmount>2048)return false;
+ const point=mapPoint(clientX,clientY,state);
+ const payload={
+  type:type,
+  pointerId:state.pointerId,
+  x:point.x,
+  y:point.y,
+  iw:state.imageWidth,
+  ih:state.imageHeight
+ };
+ try{
+  channel.send(JSON.stringify(payload));
+  return true;
+ }catch(error){
+  console.warn('实时触控发送失败：',error);
+  return false;
+ }
+}
+
+function clearLongPressTimer(){
+ if(longPressTimer){
+  clearTimeout(longPressTimer);
+  longPressTimer=null;
+ }
+}
+
+function beginRealtimeTouch(state){
+ if(down!==state||state.realtimeStarted)return false;
+ if(!touchChannel||touchChannel.readyState!=='open')return false;
+ state.realtimeStarted=true;
+ if(!sendControlEvent('down',state,state.startX,state.startY)){
+  state.realtimeStarted=false;
+  return false;
+ }
+ return true;
+}
 
 video.addEventListener('pointerdown',event=>{
  if(!code||!pc||pc.connectionState!=='connected'||!video.videoWidth||!video.videoHeight)return;
+ // This control surface currently supports one remote pointer. Ignore extra
+ // fingers instead of overwriting the active pointer and leaving it pressed.
+ if(down)return;
  event.preventDefault();
  const rect=video.getBoundingClientRect();
  down={
   pointerId:event.pointerId,
   startX:event.clientX,
   startY:event.clientY,
+  latestX:event.clientX,
+  latestY:event.clientY,
   rect:{left:rect.left,top:rect.top,width:rect.width,height:rect.height},
   imageWidth:video.videoWidth,
   imageHeight:video.videoHeight,
-  generation:generation
+  generation:generation,
+  realtimeStarted:false
  };
  try{video.setPointerCapture(event.pointerId);}catch(error){}
+ // Begin the remote pointer on the initial press; no artificial 500ms delay.
+ beginRealtimeTouch(down);
 },{passive:false});
 
 video.addEventListener('pointermove',event=>{
- if(down&&down.pointerId===event.pointerId)event.preventDefault();
-},{passive:false});
-
-video.addEventListener('pointerup',async event=>{
  if(!down||down.pointerId!==event.pointerId)return;
  event.preventDefault();
  const state=down;
+ state.latestX=event.clientX;
+ state.latestY=event.clientY;
+ const distance=Math.hypot(state.latestX-state.startX,state.latestY-state.startY);
+ if(!state.realtimeStarted&&distance>=8){
+  clearLongPressTimer();
+  beginRealtimeTouch(state);
+ }
+ if(!state.realtimeStarted||touchMoveFrame)return;
+ touchMoveFrame=requestAnimationFrame(()=>{
+  touchMoveFrame=0;
+  if(down!==state||state.generation!==generation)return;
+  sendControlEvent('move',state,state.latestX,state.latestY);
+ });
+},{passive:false});
+
+video.addEventListener('pointerup',event=>{
+ if(!down||down.pointerId!==event.pointerId)return;
+ event.preventDefault();
+ const state=down;
+ state.latestX=event.clientX;
+ state.latestY=event.clientY;
+ clearLongPressTimer();
+ if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
+ down=null;
+ if(state.generation!==generation)return;
+ if(state.realtimeStarted){
+  if(sendControlEvent('up',state,event.clientX,event.clientY))return;
+ }
  const start=mapPoint(state.startX,state.startY,state);
  const end=mapPoint(event.clientX,event.clientY,state);
  const distance=Math.hypot(event.clientX-state.startX,event.clientY-state.startY);
- down=null;
- if(state.generation!==generation)return;
  if(distance<8){
-  await sendTouch('/tap',{x:start.x,y:start.y,iw:state.imageWidth,ih:state.imageHeight},state.generation);
+  sendTouch('/tap',{x:start.x,y:start.y,iw:state.imageWidth,ih:state.imageHeight},state.generation);
  }else{
-  await sendTouch('/swipe',{
+  sendTouch('/swipe',{
    x1:start.x,y1:start.y,x2:end.x,y2:end.y,
    iw:state.imageWidth,ih:state.imageHeight,duration:350
   },state.generation);
  }
 },{passive:false});
 
-video.addEventListener('pointercancel',()=>{down=null;});
-video.addEventListener('lostpointercapture',()=>{down=null;});
+video.addEventListener('pointercancel',event=>{
+ if(!down||down.pointerId!==event.pointerId)return;
+ const state=down;
+ clearLongPressTimer();
+ if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
+ down=null;
+ if(state.realtimeStarted)sendControlEvent('cancel',state,state.latestX,state.latestY);
+});
+
+video.addEventListener('lostpointercapture',event=>{
+ if(!down||down.pointerId!==event.pointerId)return;
+ const state=down;
+ down=null;
+ clearLongPressTimer();
+ if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
+ if(state.realtimeStarted)sendControlEvent('cancel',state,state.latestX,state.latestY);
+});
 
 function mapPoint(x,y,state){
  const rect=state.rect;
@@ -1037,19 +1183,29 @@ function mapPoint(x,y,state){
 
 async function sendTouch(path,params,id){
  if(id!==generation||!code||!pc||pc.connectionState!=='connected')return;
- const query=new URLSearchParams({pin:code,...params});
+ const query=new URLSearchParams(params);
  try{
-  const response=await fetch(path+'?'+query.toString(),{cache:'no-store'});
+  const response=await fetch(path+'?'+query.toString(),{headers:{'X-Rivo-Pairing-Code':code},cache:'no-store'});
   if(!response.ok){
    const result=await response.text();
-   if(id===generation)console.error('触控请求失败：',result);
+   if(id===generation){
+    console.error('触控请求失败：',result);
+    msg('触控失败：'+(result||'平板拒绝了操作'));
+   }
   }
  }catch(error){
-  if(id===generation)console.error('触控发送失败：',error);
+  if(id===generation){
+   console.error('触控发送失败：',error);
+   msg('触控发送失败，请检查连接后重试');
+  }
  }
 }
 
 window.addEventListener('pagehide',()=>{
+ if(down&&down.realtimeStarted)sendControlEvent('cancel',down,down.latestX,down.latestY);
+ down=null;
+ clearLongPressTimer();
+ if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
  clearTimers();
  stopMetrics();
  if(pc){try{pc.close();}catch(error){}}
@@ -1069,6 +1225,9 @@ window.addEventListener('pagehide',()=>{
     private val localIceCandidates = CopyOnWriteArrayList<LocalIce>()
     private val iceSequence = AtomicInteger(0)
 
+    private data class AuthAttempt(var windowStartedAt: Long, var failures: Int, var blockedUntil: Long)
+    private val authAttempts = ConcurrentHashMap<String, AuthAttempt>()
+
     override fun serve(session: IHTTPSession): Response {
         return try {
             val requestPath = session.uri
@@ -1081,15 +1240,24 @@ window.addEventListener('pagehide',()=>{
                 ).apply {
                     addHeader("Cache-Control", "no-store, no-cache, must-revalidate")
                     addHeader("Pragma", "no-cache")
+                    addHeader("X-Content-Type-Options", "nosniff")
+                    addHeader("X-Frame-Options", "DENY")
+                    addHeader("Referrer-Policy", "no-referrer")
                 }
             }
 
-            val suppliedCode = getParameter(session, "pin")
+            if (session.method == Method.POST) {
+                val bodySize = session.headers["content-length"]?.toLongOrNull()
+                    ?: return textResponse(Response.Status.BAD_REQUEST, "缺少请求长度")
+                if (bodySize < 0L || bodySize > MAX_REQUEST_BODY_BYTES) {
+                    return textResponse(Response.Status.BAD_REQUEST, "请求体超过允许大小")
+                }
+            }
 
-            if (suppliedCode != pairingCode) {
+            if (!isAuthorized(session)) {
                 return textResponse(
                     Response.Status.FORBIDDEN,
-                    "配对码错误"
+                    "配对码错误或尝试次数过多，请稍后重试"
                 )
             }
 
@@ -1122,6 +1290,49 @@ window.addEventListener('pagehide',()=>{
         }
     }
 
+    private fun isAuthorized(session: IHTTPSession): Boolean {
+        val remoteIp = session.remoteIpAddress?.takeIf { it.isNotBlank() } ?: "unknown"
+        val suppliedCode = session.headers["x-rivo-pairing-code"] ?: ""
+        val now = System.currentTimeMillis()
+
+        synchronized(authAttempts) {
+            if (!authAttempts.containsKey(remoteIp) && authAttempts.size >= 512) {
+                val expired = authAttempts.entries.firstOrNull {
+                    now - it.value.windowStartedAt > AUTH_WINDOW_MS &&
+                        it.value.blockedUntil <= now
+                }
+                if (expired != null) authAttempts.remove(expired.key)
+                if (authAttempts.size >= 512) return false
+            }
+
+            val attempt = authAttempts[remoteIp]
+            if (attempt != null && attempt.blockedUntil > now) return false
+
+            val active = if (attempt == null ||
+                now - attempt.windowStartedAt > AUTH_WINDOW_MS ||
+                (attempt.blockedUntil != 0L && attempt.blockedUntil <= now)
+            ) {
+                AuthAttempt(now, 0, 0L).also { authAttempts[remoteIp] = it }
+            } else attempt
+
+            val matches = suppliedCode.isNotEmpty() && MessageDigest.isEqual(
+                pairingCode.toByteArray(Charsets.UTF_8),
+                suppliedCode.toByteArray(Charsets.UTF_8)
+            )
+            if (matches) {
+                authAttempts.remove(remoteIp)
+                return true
+            }
+
+            active.failures += 1
+            if (active.failures >= MAX_AUTH_FAILURES) {
+                active.blockedUntil = now + AUTH_BLOCK_MS
+                Log.w(TAG, "配对认证触发临时封锁，来源=$remoteIp")
+            }
+            return false
+        }
+    }
+
     @Synchronized
     private fun handleOfferRequest(): Response {
         if (!WebRtcManager.isInitialized()) {
@@ -1137,6 +1348,13 @@ window.addEventListener('pagehide',()=>{
         localIceCandidates.clear()
         iceSequence.set(0)
 
+        WebRtcManager.onControlMessage = { message ->
+            handleControlMessage(message)
+        }
+        WebRtcManager.onControlChannelState = { isOpen ->
+            if (!isOpen) RemoteAccessibilityService.instance?.cancelRemoteTouch()
+        }
+
         WebRtcManager.onIceCandidate = { candidate ->
             val entry = LocalIce(
                 id = iceSequence.incrementAndGet(),
@@ -1144,8 +1362,12 @@ window.addEventListener('pagehide',()=>{
                 lineIndex = candidate.sdpMLineIndex,
                 candidate = candidate.sdp
             )
-            localIceCandidates.add(entry)
-            Log.d(TAG, "收到本地 ICE：${entry.id}")
+            if (localIceCandidates.size < MAX_LOCAL_ICE_CANDIDATES) {
+                localIceCandidates.add(entry)
+                Log.d(TAG, "收到本地 ICE：${entry.id}")
+            } else {
+                Log.w(TAG, "本地 ICE 候选已达到上限，忽略后续候选")
+            }
         }
 
         if (!WebRtcManager.createConnection()) {
@@ -1283,7 +1505,8 @@ window.addEventListener('pagehide',()=>{
             json.optInt("sdpMLineIndex", 0)
         }
 
-        if (candidate.isBlank()) {
+        if (candidate.isBlank() || candidate.length > 4096 ||
+            (mid != null && mid.length > 128) || lineIndex !in 0..8) {
             return jsonResponse(
                 Response.Status.BAD_REQUEST,
                 JSONObject().put("error", "ICE Candidate 无效")
@@ -1319,6 +1542,8 @@ window.addEventListener('pagehide',()=>{
                 .put("server", "Rivo")
                 .put("webRtcInitialized", WebRtcManager.isInitialized())
                 .put("webRtcStatus", WebRtcManager.status())
+                .put("accessibilityServiceBound", RemoteAccessibilityService.instance != null)
+                .put("controlChannelOpen", WebRtcManager.isControlChannelOpen())
                 .put("iceCandidateCount", localIceCandidates.size)
         )
     }
@@ -1346,6 +1571,60 @@ window.addEventListener('pagehide',()=>{
             frameBytes.size.toLong()
         ).apply {
             addHeader("Cache-Control", "no-store")
+        }
+    }
+
+    private fun handleControlMessage(message: String) {
+        if (message.length > 1024) return
+
+        try {
+            val json = JSONObject(message)
+            val action = json.optString("type", "")
+            if (action == "cancel" || action == "channel_closed") {
+                RemoteAccessibilityService.instance?.cancelRemoteTouch()
+                return
+            }
+
+            val pointerId = json.optInt("pointerId", -1)
+            val imageWidth = json.optInt("iw", 0)
+            val imageHeight = json.optInt("ih", 0)
+            val rawX = json.optDouble("x", Double.NaN).toFloat()
+            val rawY = json.optDouble("y", Double.NaN).toFloat()
+
+            if (pointerId !in 0..65535 ||
+                imageWidth !in 1..8192 ||
+                imageHeight !in 1..8192 ||
+                !rawX.isFinite() || !rawY.isFinite() ||
+                rawX < 0f || rawY < 0f ||
+                rawX >= imageWidth || rawY >= imageHeight
+            ) return
+
+            val screen = getScreenSize()
+            val screenX = (rawX * screen.first / imageWidth)
+                .roundToInt().coerceIn(0, screen.first - 1)
+            val screenY = (rawY * screen.second / imageHeight)
+                .roundToInt().coerceIn(0, screen.second - 1)
+            val service = RemoteAccessibilityService.instance
+            if (service == null) {
+                if (action == "down" || action == "up") {
+                    Log.e(TAG, "实时触控消息已到达 Android，但无障碍服务实例未绑定：$action")
+                }
+                return
+            }
+
+            val accepted = when (action) {
+                "down" -> service.remoteTouchDown(pointerId, screenX.toFloat(), screenY.toFloat())
+                "move" -> service.remoteTouchMove(pointerId, screenX.toFloat(), screenY.toFloat())
+                "up" -> service.remoteTouchUp(pointerId, screenX.toFloat(), screenY.toFloat())
+                else -> return
+            }
+            if (!accepted) {
+                Log.e(TAG, "无障碍服务拒绝实时触控消息：$action，pointerId=$pointerId")
+            } else if (action == "down" || action == "up") {
+                Log.i(TAG, "实时触控消息已交给无障碍服务：$action，pointerId=$pointerId")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "忽略无效的实时触控数据", e)
         }
     }
 
@@ -1560,6 +1839,9 @@ window.addEventListener('pagehide',()=>{
             message
         ).apply {
             addHeader("Cache-Control", "no-store")
+            addHeader("X-Content-Type-Options", "nosniff")
+            addHeader("X-Frame-Options", "DENY")
+            addHeader("Referrer-Policy", "no-referrer")
         }
     }
 
@@ -1574,6 +1856,9 @@ window.addEventListener('pagehide',()=>{
         ).apply {
             addHeader("Cache-Control", "no-store")
             addHeader("Pragma", "no-cache")
+            addHeader("X-Content-Type-Options", "nosniff")
+            addHeader("X-Frame-Options", "DENY")
+            addHeader("Referrer-Policy", "no-referrer")
         }
     }
 }

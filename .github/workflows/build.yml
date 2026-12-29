@@ -1,13 +1,19 @@
 name: Build RemoteLink APK
+# Hardened Rivo build pipeline
 
 on:
   workflow_dispatch:
   push:
     paths:
       - "app/**"
+      - "**/*.kt"
+      - "**/*.xml"
+      - "**/*.properties"
+      - "**/*.gradle"
       - "*.gradle"
       - "gradle.properties"
       - ".github/workflows/build.yml"
+      - "SECURITY.md"
 
 permissions:
   contents: read
@@ -15,6 +21,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout source
@@ -30,11 +37,43 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.2.1"
-      - name: Build APK
-        run: gradle assembleDebug
+
+      - name: Validate embedded remote-control JavaScript
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const vm = require('node:vm');
+          const source = fs.readFileSync(
+            'app/src/main/java/com/remotelink/RemoteHttpServer.kt',
+            'utf8'
+          );
+          const marker = 'private val PAGE = """';
+          const markerIndex = source.indexOf(marker);
+          if (markerIndex < 0) throw new Error('Cannot locate embedded Rivo control page');
+          const pageStart = markerIndex + marker.length;
+          const pageEnd = source.indexOf('"""', pageStart);
+          if (pageEnd < 0) throw new Error('Cannot locate end of embedded Rivo control page');
+          const page = source.slice(pageStart, pageEnd);
+          const scriptStart = page.indexOf('<script>');
+          const scriptEnd = page.indexOf('</script>', scriptStart);
+          if (scriptStart < 0 || scriptEnd < 0) {
+            throw new Error('Cannot locate embedded Rivo control script');
+          }
+          const script = page.slice(scriptStart + 8, scriptEnd);
+          new vm.Script(script, { filename: 'rivo-control.js' });
+          console.log('Embedded Rivo control JavaScript syntax is valid.');
+          NODE
+
+      - name: Run unit tests and build APK
+        run: gradle testDebugUnitTest lintDebug assembleDebug
+
+      - name: Generate APK checksum
+        run: sha256sum app/build/outputs/apk/debug/*.apk > app/build/outputs/apk/debug/SHA256SUMS.txt
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: RemoteLink-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/debug/SHA256SUMS.txt

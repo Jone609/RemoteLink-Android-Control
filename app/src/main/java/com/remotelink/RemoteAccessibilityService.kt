@@ -21,12 +21,33 @@ class RemoteAccessibilityService : AccessibilityService() {
         private const val MIN_SWIPE_DURATION = 100L
         private const val MAX_SWIPE_DURATION = 1500L
         private const val GESTURE_TIMEOUT = 5000L
+        private const val MAX_PENDING_GESTURES = 64
+        private const val REMOTE_SEGMENT_DURATION = 16L
+        private const val REMOTE_TOUCH_TIMEOUT = 5000L
     }
 
     private data class PendingGesture(
         val id: Long,
         val gesture: GestureDescription,
         val action: String
+    )
+
+    private data class RemoteStroke(
+        val pointerId: Int,
+        val startX: Float,
+        val startY: Float,
+        var x: Float,
+        var y: Float,
+        var latestX: Float,
+        var latestY: Float,
+        var hasMoved: Boolean = false,
+        var ending: Boolean = false,
+        var inFlight: Boolean = false,
+        var stroke: GestureDescription.StrokeDescription? = null,
+        var pendingStroke: GestureDescription.StrokeDescription? = null,
+        var pendingX: Float = 0f,
+        var pendingY: Float = 0f,
+        var timeout: Runnable? = null
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -37,6 +58,8 @@ class RemoteAccessibilityService : AccessibilityService() {
     // 以下状态只在主线程中操作
     private var activeGestureId: Long? = null
     private var activeTimeout: Runnable? = null
+    private var remoteStroke: RemoteStroke? = null
+    @Volatile
     private var serviceReady = false
 
     override fun onServiceConnected() {
@@ -53,7 +76,189 @@ class RemoteAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        cancelRemoteTouch()
         Log.w(TAG, "无障碍服务收到中断")
+    }
+
+    /**
+     * Start a streamed remote pointer. Movement packets are coalesced so stale
+     * coordinates never build an unbounded gesture queue.
+     */
+    fun remoteTouchDown(pointerId: Int, x: Float, y: Float): Boolean {
+        if (!serviceReady || !isValidCoordinate(x, y)) return false
+        mainHandler.post {
+            if (!serviceReady) return@post
+            remoteStroke?.let {
+                finishRemoteStroke(it, cancel = true)
+                // Do not replace an in-flight stroke before its final UP segment
+                // has been dispatched; doing so could leave the system pointer down.
+                if (remoteStroke != null) return@post
+            }
+            val state = RemoteStroke(pointerId, x, y, x, y, x, y)
+            val timeout = Runnable {
+                if (remoteStroke === state) finishRemoteStroke(state, cancel = true)
+            }
+            state.timeout = timeout
+            remoteStroke = state
+            mainHandler.postDelayed(timeout, REMOTE_TOUCH_TIMEOUT)
+
+            // Dispatch the initial stationary segment immediately. This creates
+            // a real system pointer-down so a remote long press remains held
+            // even when no move packets are sent.
+            pumpRemoteStroke(state)
+        }
+        return true
+    }
+
+    fun remoteTouchMove(pointerId: Int, x: Float, y: Float): Boolean {
+        if (!serviceReady || !isValidCoordinate(x, y)) return false
+        mainHandler.post {
+            val state = remoteStroke ?: return@post
+            if (state.pointerId != pointerId || state.ending) return@post
+            state.latestX = x
+            state.latestY = y
+            if (x != state.startX || y != state.startY) state.hasMoved = true
+            pumpRemoteStroke(state)
+        }
+        return true
+    }
+
+    fun remoteTouchUp(pointerId: Int, x: Float, y: Float): Boolean {
+        if (!serviceReady || !isValidCoordinate(x, y)) return false
+        mainHandler.post {
+            val state = remoteStroke ?: return@post
+            if (state.pointerId != pointerId) return@post
+            state.latestX = x
+            state.latestY = y
+            if (x != state.startX || y != state.startY) state.hasMoved = true
+            finishRemoteStroke(state, cancel = false)
+        }
+        return true
+    }
+
+    fun cancelRemoteTouch() {
+        mainHandler.post {
+            remoteStroke?.let { finishRemoteStroke(it, cancel = true) }
+        }
+    }
+
+    private fun finishRemoteStroke(state: RemoteStroke, cancel: Boolean) {
+        if (remoteStroke !== state) return
+        state.timeout?.let { mainHandler.removeCallbacks(it) }
+        state.timeout = null
+
+        // If no Android pointer-down was dispatched yet, there is nothing
+        // to release. Otherwise always send a final continuation (UP/CANCEL),
+        // including a stationary long press.
+        if (!state.hasMoved && !state.inFlight && state.stroke == null) {
+            remoteStroke = null
+            if (!cancel) tap(state.startX, state.startY)
+            return
+        }
+
+        state.ending = true
+        pumpRemoteStroke(state)
+    }
+
+    private fun pumpRemoteStroke(state: RemoteStroke) {
+        if (remoteStroke !== state || state.inFlight || !serviceReady) return
+
+        val targetX = state.latestX
+        val targetY = state.latestY
+        val movedFromLast = targetX != state.x || targetY != state.y
+        // A first stationary segment is required to establish pointer-down.
+        // Once established, idle held pointers wait for move/up instead of
+        // continuously dispatching redundant segments.
+        if (!movedFromLast && !state.ending && state.stroke != null) return
+
+        val duration = when {
+            movedFromLast -> REMOTE_SEGMENT_DURATION
+            state.stroke == null -> REMOTE_SEGMENT_DURATION
+            else -> 1L
+        }
+        val path = Path().apply {
+            moveTo(state.x, state.y)
+            lineTo(targetX, targetY)
+        }
+
+        val nextStroke = try {
+            val previous = state.stroke
+            if (previous == null) {
+                GestureDescription.StrokeDescription(
+                    path,
+                    0,
+                    duration,
+                    !state.ending
+                )
+            } else {
+                previous.continueStroke(
+                    path,
+                    0,
+                    duration,
+                    !state.ending
+                )
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "创建连续触控片段失败", e)
+            remoteStroke = null
+            return
+        }
+
+        val gesture = try {
+            GestureDescription.Builder().addStroke(nextStroke).build()
+        } catch (e: Exception) {
+            Log.e(TAG, "构建连续触控片段失败", e)
+            remoteStroke = null
+            return
+        }
+
+        state.inFlight = true
+        state.pendingStroke = nextStroke
+        state.pendingX = targetX
+        state.pendingY = targetY
+
+        try {
+            val accepted = dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription) {
+                        if (remoteStroke !== state) return
+                        Log.d(TAG, "远程触控片段已被 Android 完成：pointerId=${state.pointerId}，ending=${state.ending}")
+                        state.stroke = state.pendingStroke
+                        state.pendingStroke = null
+                        state.x = state.pendingX
+                        state.y = state.pendingY
+                        state.inFlight = false
+
+                        if (state.ending && state.stroke?.willContinue() != true) {
+                            remoteStroke = null
+                        } else {
+                            // If UP/CANCEL arrived while a segment was executing,
+                            // this segment still has willContinue=true. Dispatch one
+                            // final continuation with willContinue=false to release it.
+                            pumpRemoteStroke(state)
+                        }
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription) {
+                        if (remoteStroke === state) remoteStroke = null
+                        Log.w(TAG, "连续远程触控被系统取消：pointerId=${state.pointerId}")
+                    }
+                },
+                mainHandler
+            )
+            if (!accepted) {
+                state.inFlight = false
+                remoteStroke = null
+                Log.w(TAG, "系统未接受连续远程触控片段：pointerId=${state.pointerId}")
+            } else {
+                Log.d(TAG, "系统已接受连续远程触控片段：pointerId=${state.pointerId}")
+            }
+        } catch (e: Exception) {
+            state.inFlight = false
+            remoteStroke = null
+            Log.e(TAG, "派发连续远程触控失败", e)
+        }
     }
 
     /**
@@ -176,6 +381,14 @@ class RemoteAccessibilityService : AccessibilityService() {
 
         synchronized(gestureLock) {
             if (!serviceReady) {
+                return false
+            }
+
+            if (gestureQueue.size >= MAX_PENDING_GESTURES) {
+                Log.w(
+                    TAG,
+                    "手势队列已满，拒绝新指令：$action，容量=$MAX_PENDING_GESTURES"
+                )
                 return false
             }
 
@@ -323,6 +536,9 @@ class RemoteAccessibilityService : AccessibilityService() {
 
         activeTimeout = null
         activeGestureId = null
+
+        remoteStroke?.timeout?.let { mainHandler.removeCallbacks(it) }
+        remoteStroke = null
     }
 
     override fun onUnbind(

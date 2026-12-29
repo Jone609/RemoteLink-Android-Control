@@ -12,6 +12,8 @@ import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -39,6 +41,11 @@ class MainActivity : Activity() {
     private var server: RemoteHttpServer? = null
 
     private val captureRequest = 4101
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingLaunch = false
+    private var waitingForAccessibilitySettings = false
+    private var accessibilityWaitActive = false
+    private var captureWaitActive = false
 
     companion object {
         private const val SERVER_PORT = 8080
@@ -80,6 +87,23 @@ class MainActivity : Activity() {
 
         buildInterface()
         render("请先完成设备授权和屏幕共享。")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::pinView.isInitialized) {
+            render(
+                if (RemoteAccessibilityService.instance != null) {
+                    "无障碍服务已实际连接"
+                } else {
+                    "授权设置已刷新，等待无障碍服务连接"
+                }
+            )
+            if (pendingLaunch && waitingForAccessibilitySettings && isAccessibilityServiceEnabled()) {
+                waitingForAccessibilitySettings = false
+                waitForAccessibilityService()
+            }
+        }
     }
 
     private fun buildInterface() {
@@ -343,30 +367,6 @@ class MainActivity : Activity() {
         authorizationCard.addView(accessibilityView)
         authorizationCard.addView(space(13))
 
-        val accessibilityButton = primaryButton(
-            "开启远程触控授权"
-        )
-
-        accessibilityButton.setOnClickListener {
-            try {
-                startActivity(
-                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                )
-            } catch (e: Exception) {
-                showError("无法打开无障碍设置：" + e.message)
-            }
-        }
-
-        authorizationCard.addView(accessibilityButton)
-        authorizationCard.addView(space(10))
-
-        val captureButton = secondaryButton("开启屏幕共享")
-
-        captureButton.setOnClickListener {
-            requestScreenCapture()
-        }
-
-        authorizationCard.addView(captureButton)
         root.addView(authorizationCard)
         root.addView(space(18))
 
@@ -390,10 +390,10 @@ class MainActivity : Activity() {
 
         serviceCard.addView(space(15))
 
-        val startButton = primaryButton("启动 Rivo 远程服务")
+        val startButton = primaryButton("一键启动远程控制")
 
         startButton.setOnClickListener {
-            startServer()
+            startRemoteControl()
         }
 
         serviceCard.addView(startButton)
@@ -449,6 +449,7 @@ class MainActivity : Activity() {
     private fun render(extra: String) {
         val ip = localIp()
         val accessibilityEnabled = isAccessibilityServiceEnabled()
+        val accessibilityBound = RemoteAccessibilityService.instance != null
 
         pinView.text = pin
 
@@ -459,10 +460,10 @@ class MainActivity : Activity() {
         }
 
         accessibilityView.text =
-            if (accessibilityEnabled) {
-                "● 触控授权：已开启"
-            } else {
-                "○ 触控授权：尚未开启"
+            when {
+                !accessibilityEnabled -> "○ 触控授权：尚未开启"
+                accessibilityBound -> "● 触控授权：已开启 · 服务已连接"
+                else -> "● 触控授权：已开启 · 服务尚未连接"
             }
 
         accessibilityView.setTextColor(
@@ -488,13 +489,12 @@ class MainActivity : Activity() {
 
         instructionView.text =
             "01  在平板和 iPhone 上连接同一个 Wi-Fi\n\n" +
-            "02  开启 Rivo 远程触控授权\n\n" +
-            "03  开启屏幕共享，并允许系统授权\n\n" +
-            "04  点击启动 Rivo 远程服务\n\n" +
-            "05  在 iPhone Safari 打开设备地址\n\n" +
-            "06  输入上方配对码，开始远程连接\n\n" +
+            "02  点击一键启动远程控制，按系统提示授予触控权限和屏幕共享权限\n\n" +
+            "03  Rivo 将自动启动屏幕采集与局域网服务\n\n" +
+            "04  在 iPhone Safari 打开设备地址\n\n" +
+            "05  输入上方配对码，开始远程连接\n\n" +
             "当前状态：$extra\n\n" +
-            "安全提醒：只连接自己拥有或已获授权的设备。不要随意分享配对码。"
+            "安全提醒：只连接自己拥有或已获授权的设备，不要分享配对码。当前版本仅限可信局域网使用，禁止将 TCP 8080 映射到公网；跨网络连接需等待中继服务部署。"
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {
@@ -539,55 +539,107 @@ class MainActivity : Activity() {
         data: Intent?
     ) {
         super.onActivityResult(requestCode, resultCode, data)
-
         if (requestCode != captureRequest) return
 
         if (resultCode != Activity.RESULT_OK || data == null) {
+            pendingLaunch = false
             render("屏幕共享未获授权")
             return
         }
 
         try {
-            val serviceIntent = Intent(
-                this,
-                ScreenCaptureService::class.java
-            ).apply {
+            val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
                 action = ScreenCaptureService.ACTION_START
-
-                putExtra(
-                    ScreenCaptureService.EXTRA_RESULT_CODE,
-                    resultCode
-                )
-
-                putExtra(
-                    ScreenCaptureService.EXTRA_DATA,
-                    data
-                )
+                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+                putExtra(ScreenCaptureService.EXTRA_DATA, data)
             }
-
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(serviceIntent)
             } else {
                 startService(serviceIntent)
             }
-
-            Toast.makeText(
-                this,
-                "屏幕捕捉启动请求已发送",
-                Toast.LENGTH_SHORT
-            ).show()
-
-            render("已提交屏幕捕捉请求，请稍后测试画面。")
-
+            render("屏幕共享已授权，正在启动采集与远程服务…")
+            waitForScreenCapture()
         } catch (e: Exception) {
-            Toast.makeText(
-                this,
-                "启动失败：" + e.message,
-                Toast.LENGTH_LONG
-            ).show()
-
+            pendingLaunch = false
             render("屏幕捕捉启动失败：" + e.message)
+            showError("启动失败：" + e.message)
         }
+    }
+
+    private fun startRemoteControl() {
+        pendingLaunch = true
+        if (!isAccessibilityServiceEnabled()) {
+            waitingForAccessibilitySettings = true
+            render("请在系统无障碍设置中开启 Rivo 远程触控权限，返回后会自动继续。")
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } catch (e: Exception) {
+                pendingLaunch = false
+                waitingForAccessibilitySettings = false
+                showError("无法打开无障碍设置：" + e.message)
+            }
+            return
+        }
+        if (RemoteAccessibilityService.instance == null) {
+            render("触控权限已开启，正在等待 Android 无障碍服务连接…")
+            waitForAccessibilityService()
+            return
+        }
+        if (!ScreenCaptureService.isCapturing) {
+            render("请在系统弹窗中允许 Rivo 共享屏幕。")
+            requestScreenCapture()
+            return
+        }
+        startServer()
+        pendingLaunch = false
+    }
+
+    private fun waitForAccessibilityService(attempt: Int = 0) {
+        if (!pendingLaunch) return
+        if (attempt == 0) {
+            if (accessibilityWaitActive) return
+            accessibilityWaitActive = true
+        }
+        if (RemoteAccessibilityService.instance != null) {
+            accessibilityWaitActive = false
+            if (ScreenCaptureService.isCapturing) {
+                startServer()
+                pendingLaunch = false
+            } else {
+                requestScreenCapture()
+            }
+            return
+        }
+        if (attempt >= 40) {
+            accessibilityWaitActive = false
+            pendingLaunch = false
+            render("无障碍服务尚未连接。请确认系统设置中 Rivo 已开启，再点一次启动。")
+            return
+        }
+        mainHandler.postDelayed({ waitForAccessibilityService(attempt + 1) }, 250)
+    }
+
+    private fun waitForScreenCapture(attempt: Int = 0) {
+        if (!pendingLaunch) return
+        if (attempt == 0) {
+            if (captureWaitActive) return
+            captureWaitActive = true
+        }
+        if (ScreenCaptureService.isCapturing) {
+            captureWaitActive = false
+            render("屏幕采集已启动，正在启动 Rivo 局域网服务…")
+            startServer()
+            pendingLaunch = false
+            return
+        }
+        if (attempt >= 40) {
+            captureWaitActive = false
+            pendingLaunch = false
+            render("屏幕采集未能启动。请检查系统屏幕共享授权后重试。")
+            return
+        }
+        mainHandler.postDelayed({ waitForScreenCapture(attempt + 1) }, 250)
     }
 
     private fun startServer() {
@@ -643,6 +695,11 @@ class MainActivity : Activity() {
     }
 
     private fun stopRemoteLink() {
+        pendingLaunch = false
+        waitingForAccessibilitySettings = false
+        accessibilityWaitActive = false
+        captureWaitActive = false
+        mainHandler.removeCallbacksAndMessages(null)
         stopAllServices()
 
         render("Rivo 服务已停止")
@@ -668,7 +725,9 @@ class MainActivity : Activity() {
 
         try {
             stopService(
-                Intent(this, ScreenCaptureService::class.java)
+                Intent(this, ScreenCaptureService::class.java).apply {
+                    action = ScreenCaptureService.ACTION_STOP
+                }
             )
         } catch (_: Exception) {
         }

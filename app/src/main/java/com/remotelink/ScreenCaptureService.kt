@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.util.Log
 import android.widget.Toast
@@ -24,10 +26,15 @@ class ScreenCaptureService : Service() {
         private const val TAG = "RivoScreenCapture"
         private const val CHANNEL_ID = "rivo_capture"
         private const val NOTIFICATION_ID = 1001
+
+        @Volatile
+        var isCapturing: Boolean = false
+            private set
     }
 
     private var captureStarted = false
     private var foregroundStarted = false
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
         super.onCreate()
@@ -86,6 +93,20 @@ class ScreenCaptureService : Service() {
 
             Log.i(TAG, "正在启动 WebRTC 屏幕采集")
 
+            WebRtcManager.onScreenCaptureStopped = {
+                mainHandler.post {
+                    if (!captureStarted) return@post
+                    Log.w(TAG, "系统已结束屏幕共享，正在同步服务状态")
+                    captureStarted = false
+                    isCapturing = false
+                    if (foregroundStarted) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        foregroundStarted = false
+                    }
+                    stopSelf()
+                }
+            }
+
             val started = WebRtcManager.startScreenCapture(
                 this,
                 data
@@ -93,6 +114,7 @@ class ScreenCaptureService : Service() {
 
             if (started) {
                 captureStarted = true
+                isCapturing = true
 
                 Log.i(TAG, "Rivo 屏幕采集启动成功")
 
@@ -188,6 +210,7 @@ class ScreenCaptureService : Service() {
      * 停止采集并清理资源
      */
     private fun stopCapture() {
+        WebRtcManager.onScreenCaptureStopped = null
         try {
             WebRtcManager.stopScreenCapture()
         } catch (e: Exception) {
@@ -195,6 +218,7 @@ class ScreenCaptureService : Service() {
         }
 
         captureStarted = false
+        isCapturing = false
 
         if (foregroundStarted) {
             try {

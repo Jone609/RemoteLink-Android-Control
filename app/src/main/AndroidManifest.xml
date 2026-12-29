@@ -10,7 +10,7 @@
         android:allowBackup="false"
         android:label="Rivo"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="false">
 
         <activity
             android:name=".MainActivity"

@@ -22,8 +22,10 @@ data class PerformanceStats(
 
 object WebRtcManager {
 
-    // 稳定优先：先以30 FPS为目标
-    private const val TARGET_FPS = 30
+    private const val MAX_PENDING_REMOTE_CANDIDATES = 256
+
+    // 以60 FPS为采集目标；设备/编码器能力不足时由实际输出与后续自适应策略决定
+    private const val TARGET_FPS = 60
 
     // 横屏最大1920x1080，竖屏最大1080x1920
     private const val MAX_LANDSCAPE_WIDTH = 1920
@@ -50,6 +52,17 @@ object WebRtcManager {
 
     @Volatile
     var onIceGatheringState: ((String) -> Unit)? = null
+
+    @Volatile
+    var onControlMessage: ((String) -> Unit)? = null
+
+    @Volatile
+    var onControlChannelState: ((Boolean) -> Unit)? = null
+
+    @Volatile
+    var onScreenCaptureStopped: (() -> Unit)? = null
+
+    private var controlDataChannel: DataChannel? = null
 
     private val candidateLock = Any()
     private val pendingRemoteCandidates = ArrayList<IceCandidate>()
@@ -196,6 +209,7 @@ object WebRtcManager {
                 object : MediaProjection.Callback() {
                     override fun onStop() {
                         lastError = "系统停止了屏幕共享"
+                        onScreenCaptureStopped?.invoke()
                     }
                 }
             )
@@ -296,6 +310,7 @@ object WebRtcManager {
                 }
 
                 override fun onDataChannel(channel: DataChannel) {
+                    attachControlChannel(channel)
                 }
 
                 override fun onRenegotiationNeeded() {
@@ -308,6 +323,12 @@ object WebRtcManager {
             ) ?: error("创建 PeerConnection 失败")
 
             peerConnection = connection
+
+            val controlChannel = connection.createDataChannel(
+                "rivo-control",
+                DataChannel.Init()
+            ) ?: error("创建实时控制数据通道失败")
+            attachControlChannel(controlChannel)
 
             val sender = connection.addTrack(
                 track,
@@ -332,6 +353,30 @@ object WebRtcManager {
             lastError = "创建连接失败：" + e.message
             false
         }
+    }
+
+    private fun attachControlChannel(channel: DataChannel) {
+        controlDataChannel = channel
+        channel.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) {
+            }
+
+            override fun onStateChange() {
+                val state = channel.state()
+                val isOpen = state == DataChannel.State.OPEN
+                onControlChannelState?.invoke(isOpen)
+                if (state == DataChannel.State.CLOSED) {
+                    onControlMessage?.invoke("{\"type\":\"channel_closed\"}")
+                }
+            }
+
+            override fun onMessage(buffer: DataChannel.Buffer) {
+                if (buffer.binary || buffer.data.remaining() > 1024) return
+                val bytes = ByteArray(buffer.data.remaining())
+                buffer.data.get(bytes)
+                onControlMessage?.invoke(String(bytes, Charsets.UTF_8))
+            }
+        })
     }
 
     fun createOffer(callback: (String?) -> Unit) {
@@ -521,6 +566,10 @@ object WebRtcManager {
 
         synchronized(candidateLock) {
             if (!remoteDescriptionReady) {
+                if (pendingRemoteCandidates.size >= MAX_PENDING_REMOTE_CANDIDATES) {
+                    lastError = "远端 ICE 暂存队列已满，拒绝新 Candidate"
+                    return false
+                }
                 pendingRemoteCandidates.add(iceCandidate)
                 lastError =
                     "ICE Candidate 已暂存：${pendingRemoteCandidates.size}"
@@ -667,6 +716,14 @@ object WebRtcManager {
         }
     }
 
+    fun isControlChannelOpen(): Boolean {
+        return try {
+            controlDataChannel?.state() == DataChannel.State.OPEN
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun getVideoTrack(): VideoTrack? {
         return videoTrack
     }
@@ -689,6 +746,14 @@ object WebRtcManager {
             remoteDescriptionReady = false
             pendingRemoteCandidates.clear()
         }
+
+        try {
+            controlDataChannel?.close()
+            controlDataChannel?.dispose()
+        } catch (_: Exception) {
+        }
+        controlDataChannel = null
+        onControlChannelState?.invoke(false)
 
         try {
             peerConnection?.close()
