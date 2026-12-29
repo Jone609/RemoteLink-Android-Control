@@ -358,13 +358,16 @@ object WebRtcManager {
             }
 
             override fun onStateChange() {
-                val isOpen = channel.state() == DataChannel.State.OPEN
+                val state = channel.state()
+                val isOpen = state == DataChannel.State.OPEN
                 onControlChannelState?.invoke(isOpen)
-                if (!isOpen) onControlMessage?.invoke("{\"type\":\"channel_closed\"}")
+                if (state == DataChannel.State.CLOSED) {
+                    onControlMessage?.invoke("{\"type\":\"channel_closed\"}")
+                }
             }
 
             override fun onMessage(buffer: DataChannel.Buffer) {
-                if (buffer.binary) return
+                if (buffer.binary || buffer.data.remaining() > 1024) return
                 val bytes = ByteArray(buffer.data.remaining())
                 buffer.data.get(bytes)
                 onControlMessage?.invoke(String(bytes, Charsets.UTF_8))
