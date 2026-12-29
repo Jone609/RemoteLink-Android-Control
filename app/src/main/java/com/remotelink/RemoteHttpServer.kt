@@ -234,6 +234,8 @@ let pollTimer=null;
 let connectTimer=null;
 let disconnectTimer=null;
 let down=null;
+let touchChannel=null;
+let touchMoveFrame=0;
 let answerReady=false;
 let remoteIceQueue=[];
 let lastIceId=0;
@@ -711,6 +713,22 @@ async function connect(){
   });
   pc=peer;
 
+  peer.ondatachannel=event=>{
+   const channel=event.channel;
+   if(channel.label!=='rivo-control'){
+    try{channel.close();}catch(error){}
+    return;
+   }
+   touchChannel=channel;
+   channel.onopen=()=>{
+    if(isCurrent(id,peer))msg('实时触控通道已就绪');
+   };
+   channel.onclose=()=>{
+    if(touchChannel===channel)touchChannel=null;
+   };
+   channel.onerror=error=>console.error('Rivo 实时触控通道异常：',error);
+  };
+
   peer.ontrack=async event=>{
    if(!isCurrent(id,peer))return;
    const stream=event.streams&&event.streams[0];
@@ -942,6 +960,8 @@ function disconnect(resetButton=true){
  lastIceId=0;
  polling=false;
  down=null;
+ touchChannel=null;
+ if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
  code='';
 
  if(resetButton){
@@ -985,6 +1005,28 @@ async function toggleFullscreen(){
 
 video.addEventListener('contextmenu',event=>event.preventDefault());
 
+function sendControlEvent(type,state,clientX,clientY){
+ const channel=touchChannel;
+ if(!channel||channel.readyState!=='open')return false;
+ if(type==='move'&&channel.bufferedAmount>65536)return false;
+ const point=mapPoint(clientX,clientY,state);
+ const payload={
+  type:type,
+  pointerId:state.pointerId,
+  x:point.x,
+  y:point.y,
+  iw:state.imageWidth,
+  ih:state.imageHeight
+ };
+ try{
+  channel.send(JSON.stringify(payload));
+  return true;
+ }catch(error){
+  console.warn('实时触控发送失败：',error);
+  return false;
+ }
+}
+
 video.addEventListener('pointerdown',event=>{
  if(!code||!pc||pc.connectionState!=='connected'||!video.videoWidth||!video.videoHeight)return;
  event.preventDefault();
@@ -993,39 +1035,73 @@ video.addEventListener('pointerdown',event=>{
   pointerId:event.pointerId,
   startX:event.clientX,
   startY:event.clientY,
+  latestX:event.clientX,
+  latestY:event.clientY,
   rect:{left:rect.left,top:rect.top,width:rect.width,height:rect.height},
   imageWidth:video.videoWidth,
   imageHeight:video.videoHeight,
-  generation:generation
+  generation:generation,
+  realtime:!!touchChannel&&touchChannel.readyState==='open'
  };
  try{video.setPointerCapture(event.pointerId);}catch(error){}
+ if(down.realtime)sendControlEvent('down',down,event.clientX,event.clientY);
 },{passive:false});
 
 video.addEventListener('pointermove',event=>{
- if(down&&down.pointerId===event.pointerId)event.preventDefault();
-},{passive:false});
-
-video.addEventListener('pointerup',async event=>{
  if(!down||down.pointerId!==event.pointerId)return;
  event.preventDefault();
  const state=down;
+ state.latestX=event.clientX;
+ state.latestY=event.clientY;
+ if(!state.realtime||touchMoveFrame)return;
+ touchMoveFrame=requestAnimationFrame(()=>{
+  touchMoveFrame=0;
+  if(down!==state||state.generation!==generation)return;
+  sendControlEvent('move',state,state.latestX,state.latestY);
+ });
+},{passive:false});
+
+video.addEventListener('pointerup',event=>{
+ if(!down||down.pointerId!==event.pointerId)return;
+ event.preventDefault();
+ const state=down;
+ state.latestX=event.clientX;
+ state.latestY=event.clientY;
+ if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
+ down=null;
+ if(state.generation!==generation)return;
+ if(state.realtime){
+  sendControlEvent('up',state,event.clientX,event.clientY);
+  return;
+ }
  const start=mapPoint(state.startX,state.startY,state);
  const end=mapPoint(event.clientX,event.clientY,state);
  const distance=Math.hypot(event.clientX-state.startX,event.clientY-state.startY);
- down=null;
- if(state.generation!==generation)return;
  if(distance<8){
-  await sendTouch('/tap',{x:start.x,y:start.y,iw:state.imageWidth,ih:state.imageHeight},state.generation);
+  sendTouch('/tap',{x:start.x,y:start.y,iw:state.imageWidth,ih:state.imageHeight},state.generation);
  }else{
-  await sendTouch('/swipe',{
+  sendTouch('/swipe',{
    x1:start.x,y1:start.y,x2:end.x,y2:end.y,
    iw:state.imageWidth,ih:state.imageHeight,duration:350
   },state.generation);
  }
 },{passive:false});
 
-video.addEventListener('pointercancel',()=>{down=null;});
-video.addEventListener('lostpointercapture',()=>{down=null;});
+video.addEventListener('pointercancel',event=>{
+ if(!down||down.pointerId!==event.pointerId)return;
+ const state=down;
+ if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
+ down=null;
+ if(state.realtime)sendControlEvent('cancel',state,state.latestX,state.latestY);
+});
+
+video.addEventListener('lostpointercapture',event=>{
+ if(!down||down.pointerId!==event.pointerId)return;
+ const state=down;
+ down=null;
+ if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
+ if(state.realtime)sendControlEvent('cancel',state,state.latestX,state.latestY);
+});
 
 function mapPoint(x,y,state){
  const rect=state.rect;
@@ -1057,6 +1133,9 @@ async function sendTouch(path,params,id){
 }
 
 window.addEventListener('pagehide',()=>{
+ if(down&&down.realtime)sendControlEvent('cancel',down,down.latestX,down.latestY);
+ down=null;
+ if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
  clearTimers();
  stopMetrics();
  if(pc){try{pc.close();}catch(error){}}
