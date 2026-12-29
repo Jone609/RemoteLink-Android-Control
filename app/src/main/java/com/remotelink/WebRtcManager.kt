@@ -24,8 +24,8 @@ object WebRtcManager {
 
     private const val MAX_PENDING_REMOTE_CANDIDATES = 256
 
-    // 稳定优先：先以30 FPS为目标
-    private const val TARGET_FPS = 30
+    // 以60 FPS为采集目标；设备/编码器能力不足时由实际输出与后续自适应策略决定
+    private const val TARGET_FPS = 60
 
     // 横屏最大1920x1080，竖屏最大1080x1920
     private const val MAX_LANDSCAPE_WIDTH = 1920
