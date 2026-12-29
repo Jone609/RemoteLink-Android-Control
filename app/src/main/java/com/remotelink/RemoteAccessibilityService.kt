@@ -23,6 +23,8 @@ class RemoteAccessibilityService : AccessibilityService() {
         private const val GESTURE_TIMEOUT = 5000L
         private const val MAX_PENDING_GESTURES = 64
         private const val REMOTE_SEGMENT_DURATION = 16L
+        // Give a tap a reliable initial contact window; subsequent move segments stay low-latency.
+        private const val REMOTE_DOWN_DURATION = 45L
         private const val REMOTE_TOUCH_TIMEOUT = 5000L
     }
 
@@ -173,7 +175,7 @@ class RemoteAccessibilityService : AccessibilityService() {
 
         val duration = when {
             movedFromLast -> REMOTE_SEGMENT_DURATION
-            state.stroke == null -> REMOTE_SEGMENT_DURATION
+            state.stroke == null -> REMOTE_DOWN_DURATION
             else -> 1L
         }
         val path = Path().apply {
