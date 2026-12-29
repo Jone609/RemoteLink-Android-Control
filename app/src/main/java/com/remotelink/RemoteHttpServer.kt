@@ -961,6 +961,7 @@ function disconnect(resetButton=true){
  lastIceId=0;
  polling=false;
  down=null;
+ clearLongPressTimer();
  touchChannel=null;
  if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
  code='';
