@@ -26,6 +26,7 @@ class RemoteAccessibilityService : AccessibilityService() {
         // Give a tap a reliable initial contact window; subsequent move segments stay low-latency.
         private const val REMOTE_DOWN_DURATION = 45L
         private const val REMOTE_TOUCH_TIMEOUT = 5000L
+        private const val MAX_PENDING_REMOTE_STROKES = 16
     }
 
     private data class PendingGesture(
@@ -61,8 +62,8 @@ class RemoteAccessibilityService : AccessibilityService() {
     private var activeGestureId: Long? = null
     private var activeTimeout: Runnable? = null
     private var remoteStroke: RemoteStroke? = null
-    // A new pointer waits here until the previous Android gesture has released.
-    private var pendingRemoteStroke: RemoteStroke? = null
+    // Preserve short consecutive contacts while Android releases the prior stroke.
+    private val pendingRemoteStrokes = ArrayDeque<RemoteStroke>()
     @Volatile
     private var serviceReady = false
 
@@ -94,12 +95,15 @@ class RemoteAccessibilityService : AccessibilityService() {
             if (!serviceReady) return@post
             val state = RemoteStroke(pointerId, x, y, x, y, x, y)
             val active = remoteStroke
-            if (active != null) {
-                // Finish the old contact first. Keep the newest DOWN instead of
-                // silently dropping fast consecutive taps while Android is
-                // completing the previous accessibility gesture.
-                pendingRemoteStroke = state
-                finishRemoteStroke(active, cancel = true)
+            if (active != null || pendingRemoteStrokes.isNotEmpty()) {
+                if (pendingRemoteStrokes.size >= MAX_PENDING_REMOTE_STROKES) {
+                    Log.w(TAG, "连续远程触控队列已满，忽略新的 DOWN：pointerId=$pointerId")
+                    return@post
+                }
+                pendingRemoteStrokes.addLast(state)
+                // Finish the old contact first; queued DOWN events are promoted
+                // in order after Android confirms each prior stroke is released.
+                if (active != null) finishRemoteStroke(active, cancel = true)
                 startPendingRemoteStroke()
                 return@post
             }
@@ -124,19 +128,18 @@ class RemoteAccessibilityService : AccessibilityService() {
 
     private fun startPendingRemoteStroke() {
         if (!serviceReady || remoteStroke != null) return
-        val next = pendingRemoteStroke ?: return
-        pendingRemoteStroke = null
+        val next = pendingRemoteStrokes.pollFirst() ?: return
         startRemoteStroke(next)
     }
 
     fun remoteTouchMove(pointerId: Int, x: Float, y: Float): Boolean {
         if (!serviceReady || !isValidCoordinate(x, y)) return false
         mainHandler.post {
-            val state = when {
-                pendingRemoteStroke?.pointerId == pointerId -> pendingRemoteStroke
-                remoteStroke?.pointerId == pointerId -> remoteStroke
-                else -> null
-            } ?: return@post
+            val queued = pendingRemoteStrokes.firstOrNull {
+                it.pointerId == pointerId && !it.ending
+            }
+            val state = queued ?: remoteStroke?.takeIf { it.pointerId == pointerId }
+                ?: return@post
             if (state.ending) return@post
             state.latestX = x
             state.latestY = y
@@ -149,11 +152,11 @@ class RemoteAccessibilityService : AccessibilityService() {
     fun remoteTouchUp(pointerId: Int, x: Float, y: Float): Boolean {
         if (!serviceReady || !isValidCoordinate(x, y)) return false
         mainHandler.post {
-            val state = when {
-                pendingRemoteStroke?.pointerId == pointerId -> pendingRemoteStroke
-                remoteStroke?.pointerId == pointerId -> remoteStroke
-                else -> null
-            } ?: return@post
+            val queued = pendingRemoteStrokes.firstOrNull {
+                it.pointerId == pointerId && !it.ending
+            }
+            val state = queued ?: remoteStroke?.takeIf { it.pointerId == pointerId }
+                ?: return@post
             state.latestX = x
             state.latestY = y
             if (x != state.startX || y != state.startY) state.hasMoved = true
@@ -170,7 +173,7 @@ class RemoteAccessibilityService : AccessibilityService() {
 
     fun cancelRemoteTouch() {
         mainHandler.post {
-            pendingRemoteStroke = null
+            pendingRemoteStrokes.clear()
             remoteStroke?.let { finishRemoteStroke(it, cancel = true) }
         }
     }
