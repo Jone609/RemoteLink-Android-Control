@@ -173,7 +173,7 @@ class RemoteAccessibilityService : AccessibilityService() {
 
         val duration = when {
             movedFromLast -> REMOTE_SEGMENT_DURATION
-            state.stroke == null -> DEFAULT_TAP_DURATION
+            state.stroke == null -> REMOTE_SEGMENT_DURATION
             else -> 1L
         }
         val path = Path().apply {
