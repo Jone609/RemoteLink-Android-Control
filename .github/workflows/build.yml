@@ -65,7 +65,7 @@ jobs:
           NODE
 
       - name: Run unit tests and build APK
-        run: gradle testDebugUnitTest assembleDebug
+        run: gradle testDebugUnitTest lintDebug assembleDebug
 
       - name: Generate APK checksum
         run: sha256sum app/build/outputs/apk/debug/*.apk > app/build/outputs/apk/debug/SHA256SUMS.txt
