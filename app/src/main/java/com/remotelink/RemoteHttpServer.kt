@@ -1081,6 +1081,9 @@ function beginRealtimeTouch(state){
 
 video.addEventListener('pointerdown',event=>{
  if(!code||!pc||pc.connectionState!=='connected'||!video.videoWidth||!video.videoHeight)return;
+ // This control surface currently supports one remote pointer. Ignore extra
+ // fingers instead of overwriting the active pointer and leaving it pressed.
+ if(down)return;
  event.preventDefault();
  const rect=video.getBoundingClientRect();
  down={
