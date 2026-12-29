@@ -101,6 +101,11 @@ class RemoteAccessibilityService : AccessibilityService() {
             state.timeout = timeout
             remoteStroke = state
             mainHandler.postDelayed(timeout, REMOTE_TOUCH_TIMEOUT)
+
+            // Dispatch the initial stationary segment immediately. This creates
+            // a real system pointer-down so a remote long press remains held
+            // even when no move packets are sent.
+            pumpRemoteStroke(state)
         }
         return true
     }
@@ -142,22 +147,16 @@ class RemoteAccessibilityService : AccessibilityService() {
         state.timeout?.let { mainHandler.removeCallbacks(it) }
         state.timeout = null
 
-        if (cancel && !state.hasMoved && !state.inFlight) {
-            remoteStroke = null
-            return
-        }
-
-        if (cancel && !state.hasMoved) {
-            state.ending = true
-        } else {
-            state.ending = true
-        }
-
-        if (!state.hasMoved && !state.inFlight) {
+        // If no Android pointer-down was dispatched yet, there is nothing
+        // to release. Otherwise always send a final continuation (UP/CANCEL),
+        // including a stationary long press.
+        if (!state.hasMoved && !state.inFlight && state.stroke == null) {
             remoteStroke = null
             if (!cancel) tap(state.startX, state.startY)
             return
         }
+
+        state.ending = true
         pumpRemoteStroke(state)
     }
 
@@ -167,9 +166,16 @@ class RemoteAccessibilityService : AccessibilityService() {
         val targetX = state.latestX
         val targetY = state.latestY
         val movedFromLast = targetX != state.x || targetY != state.y
-        if (!movedFromLast && !state.ending) return
+        // A first stationary segment is required to establish pointer-down.
+        // Once established, idle held pointers wait for move/up instead of
+        // continuously dispatching redundant segments.
+        if (!movedFromLast && !state.ending && state.stroke != null) return
 
-        val duration = if (movedFromLast) REMOTE_SEGMENT_DURATION else 1L
+        val duration = when {
+            movedFromLast -> REMOTE_SEGMENT_DURATION
+            state.stroke == null -> DEFAULT_TAP_DURATION
+            else -> 1L
+        }
         val path = Path().apply {
             moveTo(state.x, state.y)
             lineTo(targetX, targetY)
