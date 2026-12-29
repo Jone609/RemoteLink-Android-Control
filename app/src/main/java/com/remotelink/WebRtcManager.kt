@@ -22,6 +22,8 @@ data class PerformanceStats(
 
 object WebRtcManager {
 
+    private const val MAX_PENDING_REMOTE_CANDIDATES = 256
+
     // 稳定优先：先以30 FPS为目标
     private const val TARGET_FPS = 30
 
@@ -521,6 +523,10 @@ object WebRtcManager {
 
         synchronized(candidateLock) {
             if (!remoteDescriptionReady) {
+                if (pendingRemoteCandidates.size >= MAX_PENDING_REMOTE_CANDIDATES) {
+                    lastError = "远端 ICE 暂存队列已满，拒绝新 Candidate"
+                    return false
+                }
                 pendingRemoteCandidates.add(iceCandidate)
                 lastError =
                     "ICE Candidate 已暂存：${pendingRemoteCandidates.size}"
