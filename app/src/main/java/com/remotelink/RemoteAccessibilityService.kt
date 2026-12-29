@@ -242,7 +242,7 @@ class RemoteAccessibilityService : AccessibilityService() {
 
                     override fun onCancelled(gestureDescription: GestureDescription) {
                         if (remoteStroke === state) remoteStroke = null
-                        Log.w(TAG, "连续远程触控被系统取消")
+                        Log.w(TAG, "连续远程触控被系统取消：pointerId=${state.pointerId}")
                     }
                 },
                 mainHandler
@@ -250,7 +250,9 @@ class RemoteAccessibilityService : AccessibilityService() {
             if (!accepted) {
                 state.inFlight = false
                 remoteStroke = null
-                Log.w(TAG, "系统未接受连续远程触控片段")
+                Log.w(TAG, "系统未接受连续远程触控片段：pointerId=${state.pointerId}")
+            } else {
+                Log.d(TAG, "系统已接受连续远程触控片段：pointerId=${state.pointerId}")
             }
         } catch (e: Exception) {
             state.inFlight = false
