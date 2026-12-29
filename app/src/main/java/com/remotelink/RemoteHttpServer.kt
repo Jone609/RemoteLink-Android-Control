@@ -1144,6 +1144,15 @@ window.addEventListener('pagehide',()=>{
         val now = System.currentTimeMillis()
 
         synchronized(authAttempts) {
+            if (!authAttempts.containsKey(remoteIp) && authAttempts.size >= 512) {
+                val expired = authAttempts.entries.firstOrNull {
+                    now - it.value.windowStartedAt > AUTH_WINDOW_MS &&
+                        it.value.blockedUntil <= now
+                }
+                if (expired != null) authAttempts.remove(expired.key)
+                if (authAttempts.size >= 512) return false
+            }
+
             val attempt = authAttempts[remoteIp]
             if (attempt != null && attempt.blockedUntil > now) return false
 
