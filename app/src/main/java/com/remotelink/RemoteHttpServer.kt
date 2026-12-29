@@ -236,6 +236,7 @@ let disconnectTimer=null;
 let down=null;
 let touchChannel=null;
 let touchMoveFrame=0;
+let longPressTimer=null;
 let answerReady=false;
 let remoteIceQueue=[];
 let lastIceId=0;
@@ -1027,6 +1028,24 @@ function sendControlEvent(type,state,clientX,clientY){
  }
 }
 
+function clearLongPressTimer(){
+ if(longPressTimer){
+  clearTimeout(longPressTimer);
+  longPressTimer=null;
+ }
+}
+
+function beginRealtimeTouch(state){
+ if(down!==state||state.realtimeStarted)return false;
+ if(!touchChannel||touchChannel.readyState!=='open')return false;
+ state.realtimeStarted=true;
+ if(!sendControlEvent('down',state,state.startX,state.startY)){
+  state.realtimeStarted=false;
+  return false;
+ }
+ return true;
+}
+
 video.addEventListener('pointerdown',event=>{
  if(!code||!pc||pc.connectionState!=='connected'||!video.videoWidth||!video.videoHeight)return;
  event.preventDefault();
@@ -1041,10 +1060,18 @@ video.addEventListener('pointerdown',event=>{
   imageWidth:video.videoWidth,
   imageHeight:video.videoHeight,
   generation:generation,
-  realtime:!!touchChannel&&touchChannel.readyState==='open'
+  realtimeStarted:false
  };
  try{video.setPointerCapture(event.pointerId);}catch(error){}
- if(down.realtime)sendControlEvent('down',down,event.clientX,event.clientY);
+ // Delay remote DOWN so ordinary taps/swipes use the proven HTTP gesture
+ // endpoints. Start a streamed pointer only for a real drag or long press.
+ longPressTimer=setTimeout(()=>{
+  longPressTimer=null;
+  if(down===stateForTimer&&stateForTimer.generation===generation){
+   beginRealtimeTouch(stateForTimer);
+  }
+ },280);
+ const stateForTimer=down;
 },{passive:false});
 
 video.addEventListener('pointermove',event=>{
@@ -1053,7 +1080,12 @@ video.addEventListener('pointermove',event=>{
  const state=down;
  state.latestX=event.clientX;
  state.latestY=event.clientY;
- if(!state.realtime||touchMoveFrame)return;
+ const distance=Math.hypot(state.latestX-state.startX,state.latestY-state.startY);
+ if(!state.realtimeStarted&&distance>=8){
+  clearLongPressTimer();
+  beginRealtimeTouch(state);
+ }
+ if(!state.realtimeStarted||touchMoveFrame)return;
  touchMoveFrame=requestAnimationFrame(()=>{
   touchMoveFrame=0;
   if(down!==state||state.generation!==generation)return;
@@ -1067,12 +1099,12 @@ video.addEventListener('pointerup',event=>{
  const state=down;
  state.latestX=event.clientX;
  state.latestY=event.clientY;
+ clearLongPressTimer();
  if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
  down=null;
  if(state.generation!==generation)return;
- if(state.realtime){
-  sendControlEvent('up',state,event.clientX,event.clientY);
-  return;
+ if(state.realtimeStarted){
+  if(sendControlEvent('up',state,event.clientX,event.clientY))return;
  }
  const start=mapPoint(state.startX,state.startY,state);
  const end=mapPoint(event.clientX,event.clientY,state);
@@ -1090,17 +1122,19 @@ video.addEventListener('pointerup',event=>{
 video.addEventListener('pointercancel',event=>{
  if(!down||down.pointerId!==event.pointerId)return;
  const state=down;
+ clearLongPressTimer();
  if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
  down=null;
- if(state.realtime)sendControlEvent('cancel',state,state.latestX,state.latestY);
+ if(state.realtimeStarted)sendControlEvent('cancel',state,state.latestX,state.latestY);
 });
 
 video.addEventListener('lostpointercapture',event=>{
  if(!down||down.pointerId!==event.pointerId)return;
  const state=down;
  down=null;
+ clearLongPressTimer();
  if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
- if(state.realtime)sendControlEvent('cancel',state,state.latestX,state.latestY);
+ if(state.realtimeStarted)sendControlEvent('cancel',state,state.latestX,state.latestY);
 });
 
 function mapPoint(x,y,state){
@@ -1133,8 +1167,9 @@ async function sendTouch(path,params,id){
 }
 
 window.addEventListener('pagehide',()=>{
- if(down&&down.realtime)sendControlEvent('cancel',down,down.latestX,down.latestY);
+ if(down&&down.realtimeStarted)sendControlEvent('cancel',down,down.latestX,down.latestY);
  down=null;
+ clearLongPressTimer();
  if(touchMoveFrame){cancelAnimationFrame(touchMoveFrame);touchMoveFrame=0;}
  clearTimers();
  stopMetrics();
