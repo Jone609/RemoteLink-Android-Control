@@ -133,8 +133,8 @@ class RemoteAccessibilityService : AccessibilityService() {
         if (!serviceReady || !isValidCoordinate(x, y)) return false
         mainHandler.post {
             val state = when {
-                remoteStroke?.pointerId == pointerId -> remoteStroke
                 pendingRemoteStroke?.pointerId == pointerId -> pendingRemoteStroke
+                remoteStroke?.pointerId == pointerId -> remoteStroke
                 else -> null
             } ?: return@post
             if (state.ending) return@post
@@ -150,8 +150,8 @@ class RemoteAccessibilityService : AccessibilityService() {
         if (!serviceReady || !isValidCoordinate(x, y)) return false
         mainHandler.post {
             val state = when {
-                remoteStroke?.pointerId == pointerId -> remoteStroke
                 pendingRemoteStroke?.pointerId == pointerId -> pendingRemoteStroke
+                remoteStroke?.pointerId == pointerId -> remoteStroke
                 else -> null
             } ?: return@post
             state.latestX = x
