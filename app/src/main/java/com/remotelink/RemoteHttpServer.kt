@@ -1119,14 +1119,9 @@ video.addEventListener('pointerdown',event=>{
   realtimeStarted:false
  };
  try{video.setPointerCapture(event.pointerId);}catch(error){}
- // Keep ordinary taps on the acknowledged HTTP endpoint. The realtime
- // channel is started only for a drag or a deliberate long press.
- const state=down;
- longPressTimer=setTimeout(()=>{
-  if(down===state&&!state.realtimeStarted){
-   beginRealtimeTouch(state);
-  }
- },450);
+ // Start the remote gesture immediately: taps, drags and long presses
+ // all use the same low-latency DataChannel path.
+ beginRealtimeTouch(down);
 },{passive:false});
 
 video.addEventListener('pointermove',event=>{
@@ -1136,13 +1131,11 @@ video.addEventListener('pointermove',event=>{
  state.latestX=event.clientX;
  state.latestY=event.clientY;
  const distance=Math.hypot(state.latestX-state.startX,state.latestY-state.startY);
- // A normal drag is submitted as one validated HTTP swipe on pointerup.
- // Only a deliberate long press uses the streamed DataChannel path.
- if(!state.realtimeStarted&&distance>=8){
-  clearLongPressTimer();
-  return;
+ // Keep every drag on the real-time DataChannel path.
+ if(!state.realtimeStarted){
+  if(!beginRealtimeTouch(state))return;
  }
- if(!state.realtimeStarted||touchMoveFrame)return;
+ if(!touchMoveFrame)return;
  touchMoveFrame=requestAnimationFrame(()=>{
   touchMoveFrame=0;
   if(down!==state||state.generation!==generation)return;
@@ -1161,8 +1154,11 @@ video.addEventListener('pointerup',event=>{
  down=null;
  if(state.generation!==generation)return;
  if(state.realtimeStarted){
-  if(sendControlEvent('up',state,event.clientX,event.clientY))return;
+  sendControlEvent('up',state,event.clientX,event.clientY);
+  return;
  }
+ // Preserve HTTP only as a temporary fallback if the real-time channel
+ // could not be opened at pointerdown; it is not the normal control path.
  const start=mapPoint(state.startX,state.startY,state);
  const end=mapPoint(event.clientX,event.clientY,state);
  const distance=Math.hypot(event.clientX-state.startX,event.clientY-state.startY);
