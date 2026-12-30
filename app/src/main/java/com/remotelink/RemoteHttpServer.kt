@@ -1613,28 +1613,39 @@ window.addEventListener('pagehide',()=>{
                 return
             }
 
+            val pointerId = json.optInt("pointerId", -1)
+            val imageWidth = json.optInt("iw", 0)
+            val imageHeight = json.optInt("ih", 0)
+            val imageX = json.optDouble("x", Double.NaN)
+            val imageY = json.optDouble("y", Double.NaN)
             val command = RemoteTouchCommandValidator.validate(
                 action = action,
-                pointerId = json.optInt("pointerId", -1),
-                imageWidth = json.optInt("iw", 0),
-                imageHeight = json.optInt("ih", 0),
-                x = json.optDouble("x", Double.NaN),
-                y = json.optDouble("y", Double.NaN)
-            ) ?: return
+                pointerId = pointerId,
+                imageWidth = imageWidth,
+                imageHeight = imageHeight,
+                x = imageX,
+                y = imageY
+            ) ?: run {
+                if (action == "down" || action == "up") {
+                    Log.e(TAG, "实时触控消息校验失败：action=" + action + " pointerId=" + pointerId + " image=" + imageWidth + "x" + imageHeight + " point=(" + imageX + "," + imageY + ")")
+                }
+                return
+            }
 
             val screen = getScreenSize()
             val mapped = TouchCoordinateMapper.map(
                 command.imageX, command.imageY,
                 command.imageWidth, command.imageHeight,
                 screen.first, screen.second
-            ) ?: return
+            ) ?: run {
+                Log.e(TAG, "实时触控坐标映射失败：action=" + action + " image=" + command.imageWidth + "x" + command.imageHeight + " screen=" + screen.first + "x" + screen.second)
+                return
+            }
             val screenX = mapped.x
             val screenY = mapped.y
             val service = RemoteAccessibilityService.instance
             if (service == null) {
-                if (action == "down" || action == "up") {
-                    Log.e(TAG, "实时触控消息已到达 Android，但无障碍服务实例未绑定：$action")
-                }
+                Log.e(TAG, "实时触控消息已到达 Android，但无障碍服务实例未绑定：" + action)
                 return
             }
 
