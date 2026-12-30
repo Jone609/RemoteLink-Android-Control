@@ -1605,23 +1605,20 @@ window.addEventListener('pagehide',()=>{
                 return
             }
 
-            val pointerId = json.optInt("pointerId", -1)
-            val imageWidth = json.optInt("iw", 0)
-            val imageHeight = json.optInt("ih", 0)
-            val rawX = json.optDouble("x", Double.NaN).toFloat()
-            val rawY = json.optDouble("y", Double.NaN).toFloat()
-
-            if (pointerId !in 0..65535 ||
-                imageWidth !in 1..8192 ||
-                imageHeight !in 1..8192 ||
-                !rawX.isFinite() || !rawY.isFinite() ||
-                rawX < 0f || rawY < 0f ||
-                rawX >= imageWidth || rawY >= imageHeight
-            ) return
+            val command = RemoteTouchCommandValidator.validate(
+                action = action,
+                pointerId = json.optInt("pointerId", -1),
+                imageWidth = json.optInt("iw", 0),
+                imageHeight = json.optInt("ih", 0),
+                x = json.optDouble("x", Double.NaN),
+                y = json.optDouble("y", Double.NaN)
+            ) ?: return
 
             val screen = getScreenSize()
             val mapped = TouchCoordinateMapper.map(
-                rawX, rawY, imageWidth, imageHeight, screen.first, screen.second
+                command.imageX, command.imageY,
+                command.imageWidth, command.imageHeight,
+                screen.first, screen.second
             ) ?: return
             val screenX = mapped.x
             val screenY = mapped.y
@@ -1634,15 +1631,15 @@ window.addEventListener('pagehide',()=>{
             }
 
             val accepted = when (action) {
-                "down" -> service.remoteTouchDown(pointerId, screenX.toFloat(), screenY.toFloat())
-                "move" -> service.remoteTouchMove(pointerId, screenX.toFloat(), screenY.toFloat())
-                "up" -> service.remoteTouchUp(pointerId, screenX.toFloat(), screenY.toFloat())
+                "down" -> service.remoteTouchDown(command.pointerId, screenX.toFloat(), screenY.toFloat())
+                "move" -> service.remoteTouchMove(command.pointerId, screenX.toFloat(), screenY.toFloat())
+                "up" -> service.remoteTouchUp(command.pointerId, screenX.toFloat(), screenY.toFloat())
                 else -> return
             }
             if (!accepted) {
-                Log.e(TAG, "无障碍服务拒绝实时触控消息：$action，pointerId=$pointerId")
+                Log.e(TAG, "无障碍服务拒绝实时触控消息：$action，pointerId=${command.pointerId}")
             } else if (action == "down" || action == "up") {
-                Log.i(TAG, "实时触控消息已交给无障碍服务：$action，pointerId=$pointerId")
+                Log.i(TAG, "实时触控消息已交给无障碍服务：$action，pointerId=${command.pointerId}")
             }
         } catch (e: Exception) {
             Log.w(TAG, "忽略无效的实时触控数据", e)
