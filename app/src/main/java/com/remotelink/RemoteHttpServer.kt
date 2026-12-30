@@ -1119,7 +1119,8 @@ video.addEventListener('pointerdown',event=>{
   realtimeStarted:false
  };
  try{video.setPointerCapture(event.pointerId);}catch(error){}
- // Begin the remote pointer on the initial press; no artificial 500ms delay.
+ // Start the remote gesture immediately: taps, drags and long presses
+ // all use the same low-latency DataChannel path.
  beginRealtimeTouch(down);
 },{passive:false});
 
@@ -1130,11 +1131,11 @@ video.addEventListener('pointermove',event=>{
  state.latestX=event.clientX;
  state.latestY=event.clientY;
  const distance=Math.hypot(state.latestX-state.startX,state.latestY-state.startY);
- if(!state.realtimeStarted&&distance>=8){
-  clearLongPressTimer();
-  beginRealtimeTouch(state);
+ // Keep every drag on the real-time DataChannel path.
+ if(!state.realtimeStarted){
+  if(!beginRealtimeTouch(state))return;
  }
- if(!state.realtimeStarted||touchMoveFrame)return;
+ if(touchMoveFrame)return;
  touchMoveFrame=requestAnimationFrame(()=>{
   touchMoveFrame=0;
   if(down!==state||state.generation!==generation)return;
@@ -1153,8 +1154,11 @@ video.addEventListener('pointerup',event=>{
  down=null;
  if(state.generation!==generation)return;
  if(state.realtimeStarted){
-  if(sendControlEvent('up',state,event.clientX,event.clientY))return;
+  sendControlEvent('up',state,event.clientX,event.clientY);
+  return;
  }
+ // Preserve HTTP only as a temporary fallback if the real-time channel
+ // could not be opened at pointerdown; it is not the normal control path.
  const start=mapPoint(state.startX,state.startY,state);
  const end=mapPoint(event.clientX,event.clientY,state);
  const distance=Math.hypot(event.clientX-state.startX,event.clientY-state.startY);
@@ -1608,40 +1612,49 @@ window.addEventListener('pagehide',()=>{
             val pointerId = json.optInt("pointerId", -1)
             val imageWidth = json.optInt("iw", 0)
             val imageHeight = json.optInt("ih", 0)
-            val rawX = json.optDouble("x", Double.NaN).toFloat()
-            val rawY = json.optDouble("y", Double.NaN).toFloat()
-
-            if (pointerId !in 0..65535 ||
-                imageWidth !in 1..8192 ||
-                imageHeight !in 1..8192 ||
-                !rawX.isFinite() || !rawY.isFinite() ||
-                rawX < 0f || rawY < 0f ||
-                rawX >= imageWidth || rawY >= imageHeight
-            ) return
-
-            val screen = getScreenSize()
-            val screenX = (rawX * screen.first / imageWidth)
-                .roundToInt().coerceIn(0, screen.first - 1)
-            val screenY = (rawY * screen.second / imageHeight)
-                .roundToInt().coerceIn(0, screen.second - 1)
-            val service = RemoteAccessibilityService.instance
-            if (service == null) {
+            val imageX = json.optDouble("x", Double.NaN)
+            val imageY = json.optDouble("y", Double.NaN)
+            val command = RemoteTouchCommandValidator.validate(
+                action = action,
+                pointerId = pointerId,
+                imageWidth = imageWidth,
+                imageHeight = imageHeight,
+                x = imageX,
+                y = imageY
+            ) ?: run {
                 if (action == "down" || action == "up") {
-                    Log.e(TAG, "实时触控消息已到达 Android，但无障碍服务实例未绑定：$action")
+                    Log.e(TAG, "实时触控消息校验失败：action=" + action + " pointerId=" + pointerId + " image=" + imageWidth + "x" + imageHeight + " point=(" + imageX + "," + imageY + ")")
                 }
                 return
             }
 
+            val screen = getScreenSize()
+            val mapped = TouchCoordinateMapper.map(
+                command.imageX, command.imageY,
+                command.imageWidth, command.imageHeight,
+                screen.first, screen.second
+            ) ?: run {
+                Log.e(TAG, "实时触控坐标映射失败：action=" + action + " image=" + command.imageWidth + "x" + command.imageHeight + " screen=" + screen.first + "x" + screen.second)
+                return
+            }
+            val screenX = mapped.x
+            val screenY = mapped.y
+            val service = RemoteAccessibilityService.instance
+            if (service == null) {
+                Log.e(TAG, "实时触控消息已到达 Android，但无障碍服务实例未绑定：" + action)
+                return
+            }
+
             val accepted = when (action) {
-                "down" -> service.remoteTouchDown(pointerId, screenX.toFloat(), screenY.toFloat())
-                "move" -> service.remoteTouchMove(pointerId, screenX.toFloat(), screenY.toFloat())
-                "up" -> service.remoteTouchUp(pointerId, screenX.toFloat(), screenY.toFloat())
+                "down" -> service.remoteTouchDown(command.pointerId, screenX.toFloat(), screenY.toFloat())
+                "move" -> service.remoteTouchMove(command.pointerId, screenX.toFloat(), screenY.toFloat())
+                "up" -> service.remoteTouchUp(command.pointerId, screenX.toFloat(), screenY.toFloat())
                 else -> return
             }
             if (!accepted) {
-                Log.e(TAG, "无障碍服务拒绝实时触控消息：$action，pointerId=$pointerId")
+                Log.e(TAG, "无障碍服务拒绝实时触控消息：$action，pointerId=${command.pointerId}")
             } else if (action == "down" || action == "up") {
-                Log.i(TAG, "实时触控消息已交给无障碍服务：$action，pointerId=$pointerId")
+                Log.i(TAG, "实时触控消息已交给无障碍服务：$action，pointerId=${command.pointerId}")
             }
         } catch (e: Exception) {
             Log.w(TAG, "忽略无效的实时触控数据", e)

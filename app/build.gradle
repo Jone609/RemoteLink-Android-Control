@@ -27,6 +27,8 @@ android {
 }
 
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
+
     implementation 'org.nanohttpd:nanohttpd:2.3.1'
 
     // WebRTC 实时视频传输
