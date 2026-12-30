@@ -1135,7 +1135,7 @@ video.addEventListener('pointermove',event=>{
  if(!state.realtimeStarted){
   if(!beginRealtimeTouch(state))return;
  }
- if(!touchMoveFrame)return;
+ if(touchMoveFrame)return;
  touchMoveFrame=requestAnimationFrame(()=>{
   touchMoveFrame=0;
   if(down!==state||state.generation!==generation)return;
