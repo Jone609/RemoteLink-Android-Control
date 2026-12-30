@@ -15,6 +15,18 @@ on:
       - ".github/workflows/build.yml"
       - "SECURITY.md"
 
+  pull_request:
+    paths:
+      - "app/**"
+      - "**/*.kt"
+      - "**/*.xml"
+      - "**/*.properties"
+      - "**/*.gradle"
+      - "*.gradle"
+      - "gradle.properties"
+      - ".github/workflows/build.yml"
+      - "SECURITY.md"
+
 permissions:
   contents: read
 
