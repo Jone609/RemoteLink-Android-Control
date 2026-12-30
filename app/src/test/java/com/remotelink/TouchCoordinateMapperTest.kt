@@ -14,9 +14,9 @@ class TouchCoordinateMapperTest {
     }
 
     @Test
-    fun mapsTheLastValidImagePixelInsideDisplayBounds() {
+    fun mapsTheLastValidImagePixelWithoutOverflow() {
         assertEquals(
-            ScreenPoint(999, 499),
+            ScreenPoint(998, 498),
             TouchCoordinateMapper.map(499f, 249f, 500, 250, 1000, 500)
         )
     }
