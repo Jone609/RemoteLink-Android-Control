@@ -19,7 +19,10 @@ internal object RemoteTouchCommandValidator {
         x: Double,
         y: Double
     ): RemoteTouchCommand? {
-        if (action !in setOf("down", "move", "up")) return null
+        when (action) {
+            "down", "move", "up" -> Unit
+            else -> return null
+        }
         if (pointerId !in 0..65535) return null
         if (imageWidth !in 1..8192 || imageHeight !in 1..8192) return null
         if (!x.isFinite() || !y.isFinite()) return null
