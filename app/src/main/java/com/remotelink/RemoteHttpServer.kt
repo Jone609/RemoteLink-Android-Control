@@ -1620,10 +1620,11 @@ window.addEventListener('pagehide',()=>{
             ) return
 
             val screen = getScreenSize()
-            val screenX = (rawX * screen.first / imageWidth)
-                .roundToInt().coerceIn(0, screen.first - 1)
-            val screenY = (rawY * screen.second / imageHeight)
-                .roundToInt().coerceIn(0, screen.second - 1)
+            val mapped = TouchCoordinateMapper.map(
+                rawX, rawY, imageWidth, imageHeight, screen.first, screen.second
+            ) ?: return
+            val screenX = mapped.x
+            val screenY = mapped.y
             val service = RemoteAccessibilityService.instance
             if (service == null) {
                 if (action == "down" || action == "up") {
