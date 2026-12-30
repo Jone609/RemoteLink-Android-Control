@@ -1119,8 +1119,14 @@ video.addEventListener('pointerdown',event=>{
   realtimeStarted:false
  };
  try{video.setPointerCapture(event.pointerId);}catch(error){}
- // Begin the remote pointer on the initial press; no artificial 500ms delay.
- beginRealtimeTouch(down);
+ // Keep ordinary taps on the acknowledged HTTP endpoint. The realtime
+ // channel is started only for a drag or a deliberate long press.
+ const state=down;
+ longPressTimer=setTimeout(()=>{
+  if(down===state&&!state.realtimeStarted){
+   beginRealtimeTouch(state);
+  }
+ },450);
 },{passive:false});
 
 video.addEventListener('pointermove',event=>{
