@@ -1136,9 +1136,11 @@ video.addEventListener('pointermove',event=>{
  state.latestX=event.clientX;
  state.latestY=event.clientY;
  const distance=Math.hypot(state.latestX-state.startX,state.latestY-state.startY);
+ // A normal drag is submitted as one validated HTTP swipe on pointerup.
+ // Only a deliberate long press uses the streamed DataChannel path.
  if(!state.realtimeStarted&&distance>=8){
   clearLongPressTimer();
-  beginRealtimeTouch(state);
+  return;
  }
  if(!state.realtimeStarted||touchMoveFrame)return;
  touchMoveFrame=requestAnimationFrame(()=>{
